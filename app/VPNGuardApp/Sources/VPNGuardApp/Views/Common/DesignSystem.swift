@@ -254,18 +254,15 @@ public struct VGCard<Content: View>: View {
     public var body: some View {
         content
             .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: VGComponentTokens.Card.cornerRadius, style: .continuous)
-                    .fill(VGComponentTokens.Card.background)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: VGComponentTokens.Card.cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        accentBorder ?? VGComponentTokens.Card.border,
-                        lineWidth: accentBorder != nil
-                            ? VGComponentTokens.Card.accentBorderWidth
-                            : VGComponentTokens.Card.borderWidth
-                    )
+            .sakugaSurface(
+                cornerRadius: VGComponentTokens.Card.cornerRadius,
+                borderWidth: accentBorder != nil
+                    ? VGComponentTokens.Card.accentBorderWidth
+                    : VGComponentTokens.Card.borderWidth,
+                borderColor: accentBorder ?? VGComponentTokens.Card.border,
+                shadowColor: SakugaTheme.softShadow,
+                shadowOffset: SakugaTheme.Metrics.compactShadowOffset,
+                backgroundColor: VGComponentTokens.Card.background
             )
     }
 }
@@ -534,9 +531,7 @@ public struct VGEmptyStateView: View {
             }
 
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
+                SakugaButton(actionTitle, variant: .primary, impact: .medium, compact: true, action: action)
                     .padding(.top, VGTokens.Spacing.microGap)
             }
         }
@@ -554,11 +549,8 @@ public struct VGLoadingStateView: View {
 
     public var body: some View {
         VStack(spacing: VGTokens.Spacing.gridGap) {
-            ProgressView()
-                .controlSize(.regular)
-            Text(message)
-                .font(VGTokens.Typography.caption)
-                .foregroundStyle(VGTokens.Colors.textSecondary)
+            SakugaProgress(label: message)
+                .frame(maxWidth: 260)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(VGPrimitives.Space.s32)
@@ -581,7 +573,7 @@ public struct VGErrorBanner: View {
     }
 
     public var body: some View {
-        VGCard(padding: VGComponentTokens.Card.paddingCompact, accentBorder: VGTokens.Colors.statusDanger.opacity(0.35)) {
+        VGCard(padding: VGComponentTokens.Card.paddingCompact, accentBorder: VGTokens.Colors.statusDanger.opacity(0.6)) {
             HStack(spacing: VGPrimitives.Space.s10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(VGTokens.Colors.statusDanger)
@@ -592,9 +584,7 @@ public struct VGErrorBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: VGTokens.Spacing.inlineGap)
                 if let retryTitle, let onRetry {
-                    Button(retryTitle, action: onRetry)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    SakugaButton(retryTitle, variant: .secondary, impact: .light, compact: true, action: onRetry)
                 }
             }
         }
@@ -681,23 +671,11 @@ public struct VGUnsavedChangesBar: View {
 
                 Spacer()
 
-                Button("Сбросить", action: onDiscard)
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
+                SakugaButton("Сбросить", variant: .secondary, impact: .light, action: onDiscard)
                     .disabled(isApplying)
 
-                Button(action: onApply) {
-                    HStack(spacing: VGPrimitives.Space.s6) {
-                        if isApplying {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text("Применить изменения")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .disabled(isApplying)
+                SakugaButton("Применить изменения", systemImage: "checkmark", variant: .primary, impact: .high, isLoading: isApplying, action: onApply)
+                    .disabled(isApplying)
             }
             .padding(.horizontal, VGTokens.Spacing.pagePadding)
             .padding(.vertical, VGTokens.Spacing.cardPaddingCompact)
@@ -818,9 +796,17 @@ public struct VGSurfaceButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous)
                     .strokeBorder(
                         isFocused
-                            ? VGTokens.Colors.accentPrimary
-                            : (isHighlighted ? highlightTint.opacity(0.35) : VGTokens.Colors.borderSubtle),
-                        lineWidth: isFocused ? 2 : VGComponentTokens.Card.borderWidth
+                            ? SakugaTheme.accent
+                            : (isHighlighted ? highlightTint : SakugaTheme.ink),
+                        lineWidth: isFocused ? 2.4 : 1.6
+                    )
+            )
+            .background(
+                RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous)
+                    .fill(SakugaTheme.softShadow)
+                    .offset(
+                        x: configuration.isPressed ? 1 : 2,
+                        y: configuration.isPressed ? 1 : 3
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous))

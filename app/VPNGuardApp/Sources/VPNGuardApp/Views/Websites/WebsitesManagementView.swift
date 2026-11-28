@@ -55,11 +55,12 @@ public struct WebsitesManagementView: View {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: "globe")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.caption)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
+                            .accessibilityHidden(true)
                         TextField("Домен или URL (например, 2ip.io или https://ai.com)…", text: $newDomainText)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12))
+                            .font(VGTokens.Typography.caption)
                             .onSubmit { addDomainAction() }
 
                         if !newDomainText.isEmpty {
@@ -86,37 +87,24 @@ public struct WebsitesManagementView: View {
                             .strokeBorder(VGTokens.Colors.borderSubtle, lineWidth: VGComponentTokens.Card.borderWidth)
                     )
 
-                    Picker("", selection: $newDomainAction) {
-                        ForEach(RuleAction.allCases) { action in
-                            Text(action.displayName).tag(action)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(minWidth: 190, maxWidth: 220)
+                    SakugaTabs(
+                        items: RuleAction.allCases.map { SakugaTabItem(id: $0, title: $0.displayName) },
+                        selection: $newDomainAction,
+                        compact: true
+                    )
                     .fixedSize()
 
-                    Button(action: addDomainAction) {
-                        Label("Добавить", systemImage: "plus")
-                            .font(VGTokens.Typography.bodyEmphasis)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(VGTokens.Colors.accentPrimary)
-                    .controlSize(.regular)
-                    .fixedSize()
-                    .disabled(newDomainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    SakugaButton("Добавить", systemImage: "plus", variant: .primary, impact: .medium, compact: true, action: addDomainAction)
+                        .fixedSize()
+                        .disabled(newDomainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: VGTokens.Spacing.gridGap) {
-                        Picker("", selection: $selectedFilter) {
-                            ForEach(DomainFilter.allCases) { filter in
-                                Text(filter.rawValue).tag(filter)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .fixedSize()
+                        SakugaTabs(
+                            items: DomainFilter.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                            selection: $selectedFilter
+                        )
 
                         Spacer(minLength: VGTokens.Spacing.inlineGap)
 
@@ -125,13 +113,10 @@ public struct WebsitesManagementView: View {
                     }
 
                     VStack(alignment: .leading, spacing: VGTokens.Spacing.inlineGap) {
-                        Picker("", selection: $selectedFilter) {
-                            ForEach(DomainFilter.allCases) { filter in
-                                Text(filter.rawValue).tag(filter)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
+                        SakugaTabs(
+                            items: DomainFilter.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                            selection: $selectedFilter
+                        )
 
                         VGSearchField("Поиск по доменам…", text: $searchDomain)
                     }
@@ -231,10 +216,7 @@ public struct WebsitesManagementView: View {
 
             Spacer(minLength: VGPrimitives.Space.s6)
 
-            Toggle("", isOn: isOn)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
+            SakugaCompactToggle(isOn: isOn, label: title)
                 .onChange(of: isOn.wrappedValue) { _, _ in
                     vm.hasUnappliedChanges = true
                 }
@@ -263,13 +245,14 @@ private struct DomainRuleRow: View {
                         .fill(actionColor.opacity(0.14))
                         .frame(width: 28, height: 28)
                     Image(systemName: actionIcon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(VGTokens.Typography.iconSmall)
                         .foregroundStyle(actionColor)
+                        .accessibilityHidden(true)
                 }
 
                 Text(rule.domain)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .font(VGTokens.Typography.monoCaptionEmphasis)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -277,28 +260,25 @@ private struct DomainRuleRow: View {
 
             Spacer(minLength: 12)
 
-            Picker("", selection: $rule.action) {
-                ForEach(RuleAction.allCases) { action in
-                    Text(action.displayName).tag(action)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 220)
+            SakugaTabs(
+                items: RuleAction.allCases.map { SakugaTabItem(id: $0, title: $0.displayName) },
+                selection: $rule.action,
+                compact: true
+            )
             .fixedSize()
             .opacity(rule.enabled ? 1.0 : 0.45)
             .onChange(of: rule.action) { _, _ in
                 onChanged()
             }
 
-            Toggle("", isOn: $rule.enabled)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .onChange(of: rule.enabled) { _, _ in
-                    onChanged()
-                }
-                .help(rule.enabled ? "Отключить правило" : "Включить правило")
+            SakugaCompactToggle(
+                isOn: $rule.enabled,
+                label: rule.enabled ? "Отключить правило для \(rule.domain)" : "Включить правило для \(rule.domain)"
+            )
+            .onChange(of: rule.enabled) { _, _ in
+                onChanged()
+            }
+            .help(rule.enabled ? "Отключить правило" : "Включить правило")
 
             Button(action: onDelete) {
                 Image(systemName: "trash")

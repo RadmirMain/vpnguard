@@ -15,51 +15,23 @@ public struct ServerConfigView: View {
                 subtitle: "Профили Upstream-серверов (VLESS, Reality, TLS, XHTTP) и Auto-Failover"
             ) {
                 HStack(spacing: 8) {
-                    Button {
+                    SakugaButton("Пинг", systemImage: "speedometer", variant: .secondary, impact: .medium, isLoading: vm.isPingingServers) {
                         Task { await vm.pingAllServers() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if vm.isPingingServers {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "speedometer")
-                            }
-                            Text("Пинг")
-                        }
-                        .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
                     .disabled(vm.isPingingServers || vm.servers.isEmpty)
                     .help("Измерить задержку до всех серверов через GID 890")
 
-                    Button {
+                    SakugaButton("Обновить", systemImage: "arrow.clockwise", variant: .secondary, impact: .medium, isLoading: vm.isLoadingServers) {
                         Task {
                             await vm.loadServers()
                             await vm.refreshStatus(fast: false)
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if vm.isLoadingServers {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            Text("Обновить")
-                        }
-                        .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
                     .disabled(vm.isLoadingServers)
 
-                    Button {
+                    SakugaButton("Добавить сервер", systemImage: "plus", variant: .primary, impact: .medium) {
                         showingAddSheet = true
-                    } label: {
-                        Label("Добавить сервер", systemImage: "plus")
-                            .font(VGTokens.Typography.bodyEmphasis)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(VGTokens.Colors.accentPrimary)
-                    .controlSize(.regular)
                 }
             }
 
@@ -130,14 +102,16 @@ public struct ServerConfigView: View {
                         .fill((isFailed ? VGTheme.statusDanger : VGTheme.statusProtected).opacity(0.14))
                         .frame(width: 34, height: 34)
                     Image(systemName: vm.isRunningFailover ? "arrow.triangle.2.circlepath" : "waveform.path.ecg")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(VGTokens.Typography.iconMedium)
                         .foregroundStyle(isFailed ? VGTheme.statusDanger : VGTheme.statusProtected)
+                        .accessibilityHidden(true)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text("Автопереключение при обрыве (Auto-Failover)")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(VGTokens.Typography.cardTitle)
+                            .foregroundStyle(VGTokens.Colors.textPrimary)
 
                         if let ok = vm.tunnelHealthOk {
                             VGStatusBadge(
@@ -151,24 +125,24 @@ public struct ServerConfigView: View {
                     if let cooldown = vm.failoverCooldownUntil, cooldown.timeIntervalSinceNow > 0 {
                         let secs = Int(ceil(cooldown.timeIntervalSinceNow))
                         Text("Пауза цикла failover (\(secs)с). PF Kill-Switch остаётся активным.")
-                            .font(.system(size: 11))
+                            .font(VGTokens.Typography.caption)
                             .monospacedDigit()
                             .foregroundStyle(VGTheme.statusWarning)
                     } else {
                         Text("При 3 сбоях подряд: ре-синк PF, затем выбор самого быстрого доступного сервера")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.caption)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                     }
                 }
 
                 Spacer()
 
-                Toggle("", isOn: $vm.autoFailoverEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .disabled(vm.servers.count < 2)
-                    .help(vm.servers.count < 2 ? "Добавьте минимум 2 сервера для автопереключения" : "Включить автопереключение при обрыве")
+                SakugaCompactToggle(
+                    isOn: $vm.autoFailoverEnabled,
+                    label: "Автопереключение при обрыве (Auto-Failover)"
+                )
+                .disabled(vm.servers.count < 2)
+                .help(vm.servers.count < 2 ? "Добавьте минимум 2 сервера для автопереключения" : "Включить автопереключение при обрыве")
             }
         }
     }
@@ -220,23 +194,15 @@ public struct ServerConfigView: View {
                         VGStatusBadge("Активен", tone: .protected, showDot: true)
                     } else {
                         HStack(spacing: VGTokens.Spacing.inlineGap) {
-                            Button {
+                            SakugaButton(
+                                "Подключить",
+                                systemImage: "bolt.fill",
+                                variant: .primary,
+                                impact: .medium,
+                                isLoading: vm.activatingServerId == server.id
+                            ) {
                                 Task { await vm.activateServer(id: server.id) }
-                            } label: {
-                                HStack(spacing: VGPrimitives.Space.s4) {
-                                    if vm.activatingServerId == server.id {
-                                        ProgressView().controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "bolt.fill")
-                                            .font(VGTokens.Typography.caption)
-                                    }
-                                    Text("Подключить")
-                                        .font(VGTokens.Typography.bodyEmphasis)
-                                }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(VGTokens.Colors.accentPrimary)
-                            .controlSize(.regular)
                             .disabled(vm.activatingServerId != nil)
 
                             Button {
@@ -370,14 +336,11 @@ private struct AddServerSheet: View {
 
                 Spacer()
 
-                Picker("", selection: $mode) {
-                    ForEach(ImportMode.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 220)
+                SakugaTabs(
+                    items: ImportMode.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                    selection: $mode,
+                    compact: true
+                )
                 .fixedSize()
             }
             .padding(VGTheme.sheetPadding)
@@ -396,7 +359,7 @@ private struct AddServerSheet: View {
             Divider().opacity(0.6)
 
             HStack {
-                Button("Закрыть") {
+                SakugaButton("Закрыть", variant: .secondary, impact: .light, compact: true) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -404,43 +367,38 @@ private struct AddServerSheet: View {
                 Spacer()
 
                 if mode == .vless {
-                    Button("Добавить") {
+                    SakugaButton("Добавить", variant: .secondary, impact: .medium, compact: true) {
                         importVlessAction(activateImmediately: false)
                     }
-                    .buttonStyle(.bordered)
                     .disabled(!isValidVless || isImporting)
 
-                    Button {
+                    SakugaButton(
+                        "Добавить и подключить",
+                        variant: .primary,
+                        impact: .high,
+                        compact: true,
+                        isLoading: isImporting
+                    ) {
                         importVlessAction(activateImmediately: true)
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isImporting {
-                                ProgressView().controlSize(.small)
-                            }
-                            Text("Добавить и подключить")
-                        }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(!isValidVless || isImporting)
                 } else {
-                    Button {
+                    SakugaButton(
+                        "Проверить и применить",
+                        variant: .primary,
+                        impact: .high,
+                        compact: true,
+                        isLoading: vm.isUpdatingServer
+                    ) {
                         showingRawJsonConfirmation = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            if vm.isUpdatingServer {
-                                ProgressView().controlSize(.small)
-                            }
-                            Text("Проверить и применить")
-                        }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(serverJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isUpdatingServer)
                 }
             }
             .padding(VGTheme.sheetPadding)
         }
         .frame(width: 560)
-        .background(VGTheme.backgroundContent)
+        .background(SakugaTheme.background)
         .confirmationDialog(
             "Применить новую конфигурацию сервера?",
             isPresented: $showingRawJsonConfirmation,
@@ -465,41 +423,39 @@ private struct AddServerSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 TextField("vless://<uuid>@<host>:<port>?security=reality…", text: $vlessInput)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(VGTokens.Typography.monoCaption)
                     .textFieldStyle(.plain)
                     .padding(9)
-                    .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                            .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.75)
+                            .strokeBorder(SakugaTheme.ink, lineWidth: VGComponentTokens.Card.borderWidth)
                     )
 
-                Button {
+                SakugaButton("Вставить", systemImage: "doc.on.clipboard", variant: .secondary, impact: .light, compact: true) {
                     if let clip = NSPasteboard.general.string(forType: .string) {
                         vlessInput = clip.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
-                } label: {
-                    Label("Вставить", systemImage: "doc.on.clipboard")
-                        .font(.system(size: 12, weight: .medium))
                 }
-                .buttonStyle(.bordered)
             }
 
             if let preview = parsedPreview {
                 switch preview {
                 case .success(let parsed):
-                    VGCard(padding: 12, accentBorder: VGTheme.statusProtected.opacity(0.35)) {
+                    VGCard(padding: 12, accentBorder: VGTheme.statusProtected.opacity(0.6)) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(VGTheme.statusProtected)
+                                    .accessibilityHidden(true)
                                 Text(parsed.name)
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(VGTokens.Typography.cardTitle)
+                                    .foregroundStyle(VGTokens.Colors.textPrimary)
                                 Spacer()
                                 Text("\(parsed.host):\(parsed.port)")
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .font(VGTokens.Typography.monoCaptionEmphasis)
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
                             }
 
                             HStack(spacing: 6) {
@@ -517,21 +473,22 @@ private struct AddServerSheet: View {
                     }
 
                 case .failure(let error):
-                    VGCard(padding: 12, accentBorder: VGTheme.statusWarning.opacity(0.35)) {
+                    VGCard(padding: 12, accentBorder: VGTheme.statusWarning.opacity(0.6)) {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(VGTheme.statusWarning)
+                                .accessibilityHidden(true)
                             Text(error.localizedDescription)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .font(VGTokens.Typography.caption)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                             Spacer()
                         }
                     }
                 }
             } else {
                 Text("Поддерживаются Reality, TLS поверх TCP, XHTTP, WS и gRPC.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.caption)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
             }
         }
     }
@@ -539,18 +496,18 @@ private struct AddServerSheet: View {
     private var jsonContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Вставьте JSON-конфиг Xray-core. Прямые маршруты (freedom/direct) будут удалены автоматически.")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .font(VGTokens.Typography.caption)
+                .foregroundStyle(VGTokens.Colors.textSecondary)
 
             TextEditor(text: $serverJsonText)
-                .font(.system(size: 11, design: .monospaced))
+                .font(VGTokens.Typography.monoCaption)
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .frame(height: 180)
-                .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                        .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.75)
+                        .strokeBorder(SakugaTheme.ink, lineWidth: VGComponentTokens.Card.borderWidth)
                 )
         }
     }

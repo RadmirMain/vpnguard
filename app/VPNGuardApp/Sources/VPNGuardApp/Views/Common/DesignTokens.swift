@@ -88,51 +88,30 @@ public enum VGPrimitives {
 /// Purpose-based design tokens calibrated for macOS Dark & Light Aqua,
 /// WCAG AA contrast, Dynamic Type, and Reduced Motion.
 public enum VGTokens {
-    // MARK: Colors (Adaptive)
+    // MARK: Colors (Adaptive Sakuga Paper & Ink / Midnight Ink)
     public enum Colors {
-        // Window & Surfaces
-        public static let backgroundContent = Color(nsColor: .windowBackgroundColor)
-        public static let backgroundElevated = Color(nsColor: .controlBackgroundColor)
+        // Window & Surfaces (Opaque, zero-blur comic paper)
+        public static let backgroundContent = SakugaTheme.background
+        public static let backgroundElevated = SakugaTheme.card
 
-        public static let surfaceLevel1 = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.whiteAlpha045,
-            light: VGPrimitives.Palette.blackAlpha030
-        )
-        public static let surfaceLevel2 = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.whiteAlpha060,
-            light: VGPrimitives.Palette.blackAlpha045
-        )
-        public static let surfaceHover = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.whiteAlpha090,
-            light: VGPrimitives.Palette.blackAlpha075
-        )
-        public static let sidebarSelection = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.whiteAlpha100,
-            light: VGPrimitives.Palette.blackAlpha080
-        )
+        public static let surfaceLevel1 = SakugaTheme.card
+        public static let surfaceLevel2 = SakugaTheme.surface2
+        public static let surfaceHover = SakugaTheme.softShadow.opacity(0.22)
+        public static let sidebarSelection = SakugaTheme.softShadow.opacity(0.36)
 
         // Borders & Dividers
-        public static let borderSubtle = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.whiteAlpha080,
-            light: VGPrimitives.Palette.blackAlpha100
-        )
-        public static let divider = Color(nsColor: .separatorColor)
+        public static let borderSubtle = SakugaTheme.ink
+        public static let divider = SakugaTheme.ink.opacity(0.22)
 
         // Typography
-        public static let textPrimary = Color(nsColor: .labelColor)
-        public static let textSecondary = Color(nsColor: .secondaryLabelColor)
-        public static let textTertiary = Color(nsColor: .tertiaryLabelColor)
+        public static let textPrimary = SakugaTheme.ink
+        public static let textSecondary = SakugaTheme.dim
+        public static let textTertiary = SakugaTheme.dim.opacity(0.75)
         public static let textOnAccent = Color.white
 
         // Semantic Accents & Statuses
-        public static let accentPrimary = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.blue500,
-            light: VGPrimitives.Palette.blue600
-        )
-        public static let accentSecondary = VGPrimitives.adaptive(
-            dark: VGPrimitives.Palette.indigo400,
-            light: VGPrimitives.Palette.indigo600
-        )
+        public static let accentPrimary = SakugaTheme.accent
+        public static let accentSecondary = SakugaTheme.primary
 
         /// Foreground-safe emerald for text, icons, and badges in both Light & Dark mode.
         public static let statusProtected = VGPrimitives.adaptive(
@@ -166,11 +145,22 @@ public enum VGTokens {
 
         public static let caption: Font = .caption
         public static let captionEmphasis: Font = .caption.weight(.medium)
-        public static let badge: Font = .caption2.weight(.semibold)
+        public static let captionStrong: Font = .caption.weight(.semibold)
+        public static let badge: Font = .caption.weight(.semibold)
+        public static let micro: Font = .caption
+        public static let microEmphasis: Font = .caption.weight(.medium)
 
         public static let metricHero: Font = .system(.title2, design: .rounded, weight: .semibold)
+        public static let metricCompact: Font = .system(.title3, design: .rounded, weight: .semibold)
         public static let monoBody: Font = .system(.callout, design: .monospaced)
+        public static let monoBodyEmphasis: Font = .system(.callout, design: .monospaced, weight: .medium)
         public static let monoCaption: Font = .system(.caption, design: .monospaced)
+        public static let monoCaptionEmphasis: Font = .system(.caption, design: .monospaced, weight: .medium)
+        public static let monoMicro: Font = .system(.caption, design: .monospaced)
+
+        public static let iconLarge: Font = .title2.weight(.semibold)
+        public static let iconMedium: Font = .subheadline.weight(.semibold)
+        public static let iconSmall: Font = .caption.weight(.semibold)
     }
 
     // MARK: Spacing
@@ -214,11 +204,11 @@ public enum VGTokens {
 /// Component-specific token bindings referencing `VGTokens`.
 public enum VGComponentTokens {
     public enum Card {
-        public static let background: Color = VGTokens.Colors.surfaceLevel1
-        public static let border: Color = VGTokens.Colors.borderSubtle
-        public static let borderWidth: CGFloat = 0.75
-        public static let accentBorderWidth: CGFloat = 1.0
-        public static let cornerRadius: CGFloat = VGTokens.Radius.card
+        public static let background: Color = SakugaTheme.card
+        public static let border: Color = SakugaTheme.ink
+        public static let borderWidth: CGFloat = 1.8
+        public static let accentBorderWidth: CGFloat = 2.2
+        public static let cornerRadius: CGFloat = SakugaTheme.Metrics.cardRadius
         public static let padding: CGFloat = VGTokens.Spacing.cardPadding
         public static let paddingCompact: CGFloat = VGTokens.Spacing.cardPaddingCompact
     }
@@ -244,7 +234,7 @@ public enum VGComponentTokens {
     }
 
     public enum Popover {
-        public static let width: CGFloat = 356
-        public static let padding: CGFloat = VGPrimitives.Space.s14
+        public static let width: CGFloat = 376
+        public static let padding: CGFloat = VGPrimitives.Space.s16
     }
 }

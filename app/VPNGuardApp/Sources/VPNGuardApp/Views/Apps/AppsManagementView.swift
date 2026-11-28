@@ -31,15 +31,9 @@ public struct AppsManagementView: View {
                 title: "Приложения",
                 subtitle: "Маршрутизация трафика приложений через туннель, напрямую или с блокировкой"
             ) {
-                Button {
+                SakugaButton("Добавить приложение", systemImage: "plus", variant: .primary, impact: .medium) {
                     showingPickerSheet = true
-                } label: {
-                    Label("Добавить приложение", systemImage: "plus")
-                        .font(VGTokens.Typography.bodyEmphasis)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(VGTokens.Colors.accentPrimary)
-                .controlSize(.regular)
             }
 
             HStack(spacing: 12) {
@@ -50,9 +44,9 @@ public struct AppsManagementView: View {
 
                 if !vm.rules.apps.isEmpty {
                     Text("Правил: \(filteredApps.count)")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(VGTokens.Typography.captionEmphasis)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                 }
             }
             .padding(.horizontal, VGTheme.pagePadding)
@@ -122,8 +116,8 @@ private struct AppRuleRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(app.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .font(VGTokens.Typography.cardTitle)
+                            .foregroundStyle(VGTokens.Colors.textPrimary)
                             .lineLimit(1)
 
                         if !AppIconCache.shared.exists(app.bundlePath) {
@@ -132,8 +126,8 @@ private struct AppRuleRow: View {
                     }
 
                     Text(app.bundlePath)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.caption)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -142,28 +136,25 @@ private struct AppRuleRow: View {
 
             Spacer(minLength: 12)
 
-            Picker("", selection: $app.action) {
-                ForEach(RuleAction.allCases) { action in
-                    Text(action.displayName).tag(action)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 220)
+            SakugaTabs(
+                items: RuleAction.allCases.map { SakugaTabItem(id: $0, title: $0.displayName) },
+                selection: $app.action,
+                compact: true
+            )
             .fixedSize()
             .opacity(app.enabled ? 1.0 : 0.45)
             .onChange(of: app.action) { _, _ in
                 onChanged()
             }
 
-            Toggle("", isOn: $app.enabled)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .onChange(of: app.enabled) { _, _ in
-                    onChanged()
-                }
-                .help(app.enabled ? "Отключить правило" : "Включить правило")
+            SakugaCompactToggle(
+                isOn: $app.enabled,
+                label: app.enabled ? "Отключить правило для \(app.name)" : "Включить правило для \(app.name)"
+            )
+            .onChange(of: app.enabled) { _, _ in
+                onChanged()
+            }
+            .help(app.enabled ? "Отключить правило" : "Включить правило")
 
             Button(action: onDelete) {
                 Image(systemName: "trash")

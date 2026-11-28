@@ -34,8 +34,8 @@ public struct TrafficMonitorView: View {
 
     enum FilterRoute: String, CaseIterable, Identifiable {
         case all = "Все"
-        case proxy = "VPN"
-        case direct = "Direct"
+        case proxy = "Туннель"
+        case direct = "Напрямую"
 
         var id: String { rawValue }
     }
@@ -122,28 +122,29 @@ public struct TrafficMonitorView: View {
                         showDot: true
                     )
 
-                    Button {
+                    SakugaButton(
+                        monitor.isMonitoring ? "Пауза" : "Возобновить",
+                        systemImage: monitor.isMonitoring ? "pause.fill" : "play.fill",
+                        variant: .secondary,
+                        impact: .medium,
+                        compact: true
+                    ) {
                         if monitor.isMonitoring {
                             monitor.stopMonitoring()
                         } else {
                             monitor.startMonitoring()
                         }
-                    } label: {
-                        Label(
-                            monitor.isMonitoring ? "Пауза" : "Возобновить",
-                            systemImage: monitor.isMonitoring ? "pause.fill" : "play.fill"
-                        )
-                        .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
 
-                    Button(role: .destructive) {
+                    SakugaButton(
+                        "Разорвать все",
+                        systemImage: "xmark.circle",
+                        variant: .danger,
+                        impact: .medium,
+                        compact: true
+                    ) {
                         showCloseAllAlert = true
-                    } label: {
-                        Label("Разорвать все", systemImage: "xmark.circle")
-                            .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
                     .disabled(monitor.connections.isEmpty)
                 }
             }
@@ -152,38 +153,40 @@ public struct TrafficMonitorView: View {
                 VStack(alignment: .leading, spacing: VGTheme.sectionSpacing) {
                     metricsGrid
 
-                    // Search, Filter & Grouping Toolbar (no acid green button)
-                    HStack(spacing: 10) {
-                        VGSearchField("Поиск по процессу, домену или IP…", text: $searchText)
+                    // Search, Filter & Grouping Toolbar (responsive at 820pt)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            VGSearchField("Поиск по процессу, домену или IP…", text: $searchText)
+                                .frame(minWidth: 180)
 
-                        Picker("", selection: $selectedFilter) {
-                            ForEach(FilterRoute.allCases) { filter in
-                                Text(filter.rawValue).tag(filter)
+                            SakugaTabs(
+                                items: FilterRoute.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                                selection: $selectedFilter,
+                                compact: true
+                            )
+                            .fixedSize()
+
+                            groupToggleButton
+                                .fixedSize()
+                        }
+
+                        VStack(alignment: .leading, spacing: VGTokens.Spacing.inlineGap) {
+                            VGSearchField("Поиск по процессу, домену или IP…", text: $searchText)
+
+                            HStack(spacing: VGTokens.Spacing.inlineGap) {
+                                SakugaTabs(
+                                    items: FilterRoute.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                                    selection: $selectedFilter,
+                                    compact: true
+                                )
+                                .fixedSize()
+
+                                Spacer(minLength: VGTokens.Spacing.inlineGap)
+
+                                groupToggleButton
+                                    .fixedSize()
                             }
                         }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 210)
-                        .fixedSize()
-
-                        Button {
-                            withAnimation(VGTokens.Motion.snappy(reduceMotion: reduceMotion)) {
-                                groupByProcessAndHost.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: VGPrimitives.Space.s6) {
-                                Image(systemName: "square.stack.3d.up")
-                                    .font(VGTokens.Typography.caption)
-                                    .accessibilityHidden(true)
-                                Text("Группировать")
-                                    .font(VGTokens.Typography.captionEmphasis)
-                            }
-                            .foregroundStyle(groupByProcessAndHost ? VGTokens.Colors.textPrimary : VGTokens.Colors.textSecondary)
-                            .padding(.horizontal, VGPrimitives.Space.s10)
-                            .padding(.vertical, VGPrimitives.Space.s6)
-                        }
-                        .buttonStyle(VGSurfaceButtonStyle(isHighlighted: groupByProcessAndHost, highlightTint: VGTokens.Colors.accentPrimary))
-                        .help("Группировать повторяющиеся потоки по приложению и домену")
                     }
 
                     connectionsSection
@@ -257,6 +260,27 @@ public struct TrafficMonitorView: View {
         }
     }
 
+    private var groupToggleButton: some View {
+        Button {
+            withAnimation(VGTokens.Motion.snappy(reduceMotion: reduceMotion)) {
+                groupByProcessAndHost.toggle()
+            }
+        } label: {
+            HStack(spacing: VGPrimitives.Space.s6) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(VGTokens.Typography.caption)
+                    .accessibilityHidden(true)
+                Text("Группировать")
+                    .font(VGTokens.Typography.captionEmphasis)
+            }
+            .foregroundStyle(groupByProcessAndHost ? VGTokens.Colors.textPrimary : VGTokens.Colors.textSecondary)
+            .padding(.horizontal, VGPrimitives.Space.s10)
+            .padding(.vertical, VGPrimitives.Space.s6)
+        }
+        .buttonStyle(VGSurfaceButtonStyle(isHighlighted: groupByProcessAndHost, highlightTint: VGTokens.Colors.accentPrimary))
+        .help("Группировать повторяющиеся потоки по приложению и домену")
+    }
+
     // MARK: - Metrics Grid
     private var metricsGrid: some View {
         Grid(horizontalSpacing: 14, verticalSpacing: 14) {
@@ -293,24 +317,25 @@ public struct TrafficMonitorView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(VGTokens.Typography.iconMedium)
                         .foregroundStyle(tint)
+                        .accessibilityHidden(true)
                     Text(title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.captionEmphasis)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                     Spacer()
                 }
 
                 Text(value)
-                    .font(.system(size: 20, weight: .semibold, design: .rounded))
+                    .font(VGTokens.Typography.metricCompact)
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .lineLimit(1)
 
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(VGTokens.Typography.caption)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -328,9 +353,9 @@ public struct TrafficMonitorView: View {
                 if isHoveringList {
                     VGStatusBadge("Пауза при наведении", tone: .warning, showDot: true)
                 } else {
-                    Text("Правый клик или переключатель VPN/Direct — правило в 1 клик")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    Text("Правый клик или переключатель Туннель/Напрямую — правило в 1 клик")
+                        .font(VGTokens.Typography.caption)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                 }
             }
 
@@ -399,7 +424,8 @@ public struct TrafficMonitorView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(entry.processName)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(VGTokens.Typography.captionStrong)
+                            .foregroundStyle(VGTokens.Colors.textPrimary)
                             .lineLimit(1)
 
                         if entry.connectionCount > 1 {
@@ -415,8 +441,8 @@ public struct TrafficMonitorView: View {
 
                     if let subtitle = shortProcessSubtitle(entry.processPath) {
                         Text(subtitle)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.micro)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -430,16 +456,17 @@ public struct TrafficMonitorView: View {
             // Destination
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.destinationHost)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(VGTokens.Typography.monoCaptionEmphasis)
                     .monospacedDigit()
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
                 if let ip = entry.destinationIp, ip != entry.destinationHost {
                     Text(ip)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(VGTokens.Typography.monoMicro)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                         .lineLimit(1)
                 }
             }
@@ -449,18 +476,20 @@ public struct TrafficMonitorView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 9))
+                        .font(VGTokens.Typography.micro)
                         .foregroundStyle(VGTheme.accentPrimary)
+                        .accessibilityHidden(true)
                     Text(VGFormatters.formatBytes(entry.totalDownload))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(VGTokens.Typography.monoCaptionEmphasis)
                         .monospacedDigit()
                 }
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.micro)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
+                        .accessibilityHidden(true)
                     Text(VGFormatters.formatBytes(entry.totalUpload))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(VGTokens.Typography.monoCaptionEmphasis)
                         .monospacedDigit()
                 }
             }
@@ -547,13 +576,14 @@ public struct TrafficMonitorView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(conn.processName)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(VGTokens.Typography.captionStrong)
+                        .foregroundStyle(VGTokens.Colors.textPrimary)
                         .lineLimit(1)
 
                     if let subtitle = shortProcessSubtitle(conn.metadata.processPath) {
                         Text(subtitle)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.micro)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -566,8 +596,9 @@ public struct TrafficMonitorView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(conn.destinationDisplay)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(VGTokens.Typography.monoCaptionEmphasis)
                     .monospacedDigit()
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -581,9 +612,9 @@ public struct TrafficMonitorView: View {
 
                     if let ip = conn.metadata.destinationIP, ip != conn.metadata.host {
                         Text(ip)
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(VGTokens.Typography.monoMicro)
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                     }
                 }
             }
@@ -592,18 +623,20 @@ public struct TrafficMonitorView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 9))
+                        .font(VGTokens.Typography.micro)
                         .foregroundStyle(VGTheme.accentPrimary)
+                        .accessibilityHidden(true)
                     Text(conn.formattedDownload)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(VGTokens.Typography.monoCaptionEmphasis)
                         .monospacedDigit()
                 }
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.micro)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
+                        .accessibilityHidden(true)
                     Text(conn.formattedUpload)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(VGTokens.Typography.monoCaptionEmphasis)
                         .monospacedDigit()
                 }
             }
@@ -618,9 +651,9 @@ public struct TrafficMonitorView: View {
             )
 
             Text(conn.formattedDuration)
-                .font(.system(size: 11, design: .monospaced))
+                .font(VGTokens.Typography.monoCaption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(VGTokens.Colors.textSecondary)
                 .frame(width: 48, alignment: .trailing)
 
             Button {
@@ -684,7 +717,7 @@ public struct TrafficMonitorView: View {
                         }
                     }
                 } label: {
-                    Text("VPN")
+                    Text("Туннель")
                         .font(VGTokens.Typography.badge)
                         .padding(.horizontal, VGPrimitives.Space.s8)
                         .padding(.vertical, VGPrimitives.Space.s4)
@@ -696,8 +729,8 @@ public struct TrafficMonitorView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(vm.isApplyingRules)
-                .help(isProxy ? "Маршрут: через VPN" : (hasDomain ? "Переключить \(host) на VPN" : "Переключить процесс на VPN"))
-                .accessibilityLabel(hasDomain ? "Направить \(host) через VPN" : "Направить процесс через VPN")
+                .help(isProxy ? "Маршрут: через туннель" : (hasDomain ? "Переключить \(host) через туннель" : "Переключить процесс через туннель"))
+                .accessibilityLabel(hasDomain ? "Направить \(host) через туннель" : "Направить процесс через туннель")
 
                 Button {
                     guard isProxy else { return }
@@ -709,7 +742,7 @@ public struct TrafficMonitorView: View {
                         }
                     }
                 } label: {
-                    Text("Direct")
+                    Text("Напрямую")
                         .font(VGTokens.Typography.badge)
                         .padding(.horizontal, VGPrimitives.Space.s8)
                         .padding(.vertical, VGPrimitives.Space.s4)
@@ -721,17 +754,18 @@ public struct TrafficMonitorView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(vm.isApplyingRules)
-                .help(!isProxy ? "Маршрут: напрямую (Direct)" : (hasDomain ? "Переключить \(host) на Direct" : "Переключить процесс на Direct"))
+                .help(!isProxy ? "Маршрут: напрямую" : (hasDomain ? "Переключить \(host) напрямую" : "Переключить процесс напрямую"))
                 .accessibilityLabel(hasDomain ? "Направить \(host) напрямую" : "Направить процесс напрямую")
             }
             .padding(2)
             .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous)
-                    .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.5)
+                    .strokeBorder(VGTheme.borderSubtle, lineWidth: 1.2)
             )
+            .fixedSize()
         } else {
-            VGStatusBadge(isProxy ? "VPN" : "Direct", tone: isProxy ? .accent : .protected, showDot: true)
+            VGStatusBadge(isProxy ? "Туннель" : "Напрямую", tone: isProxy ? .accent : .protected, showDot: true)
         }
     }
 
@@ -807,8 +841,9 @@ public struct TrafficMonitorView: View {
 
     private func fallbackProcessIcon(isProxy: Bool) -> some View {
         Image(systemName: isProxy ? "shield.fill" : "globe")
-            .font(.system(size: 14))
+            .font(VGTokens.Typography.iconMedium)
             .foregroundStyle(isProxy ? VGTheme.accentPrimary : VGTheme.statusProtected)
+            .accessibilityHidden(true)
     }
 
     // MARK: - Live Runtime Route Inspector Sheet
@@ -824,10 +859,11 @@ public struct TrafficMonitorView: View {
                     .frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Инспектор маршрута (Live Runtime)")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(VGTokens.Typography.sectionTitle)
+                        .foregroundStyle(VGTokens.Colors.textPrimary)
                     Text("\(conn.processName) → \(conn.destinationDisplay)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.monoCaption)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -868,7 +904,7 @@ public struct TrafficMonitorView: View {
 
             HStack {
                 Spacer()
-                Button("Закрыть") {
+                SakugaButton("Закрыть", variant: .secondary, impact: .light, compact: true) {
                     inspectedConnection = nil
                 }
                 .keyboardShortcut(.cancelAction)
@@ -876,26 +912,28 @@ public struct TrafficMonitorView: View {
         }
         .padding(18)
         .frame(width: 480)
+        .background(SakugaTheme.background)
     }
 
     private func inspectorStepRow(step: String, value: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(step)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(VGTokens.Typography.microEmphasis)
+                .foregroundStyle(VGTokens.Colors.textSecondary)
             Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .font(VGTokens.Typography.monoCaptionEmphasis)
+                .foregroundStyle(VGTokens.Colors.textPrimary)
                 .textSelection(.enabled)
             if !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.micro)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
                     .lineLimit(2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+        .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
     }
 
     private func shortProcessSubtitle(_ path: String?) -> String? {

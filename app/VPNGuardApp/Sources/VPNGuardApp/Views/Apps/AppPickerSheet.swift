@@ -36,10 +36,9 @@ public struct AppPickerSheet: View {
 
                 Spacer()
 
-                Button("Выбрать .app…") {
+                SakugaButton("Выбрать .app…", variant: .secondary, impact: .light, compact: true) {
                     openFilePicker()
                 }
-                .buttonStyle(.bordered)
             }
             .padding(VGTokens.Spacing.sheetPadding)
 
@@ -69,10 +68,12 @@ public struct AppPickerSheet: View {
                                 Image(nsImage: AppIconCache.shared.iconOrDefault(forAppPath: app.path))
                                     .resizable()
                                     .frame(width: 28, height: 28)
+                                    .accessibilityHidden(true)
 
                                 VStack(alignment: .leading, spacing: VGPrimitives.Space.s2) {
                                     Text(app.name)
                                         .font(VGTokens.Typography.cardTitle)
+                                        .foregroundStyle(VGTokens.Colors.textPrimary)
                                         .lineLimit(1)
                                     Text(app.path)
                                         .font(VGTokens.Typography.caption)
@@ -86,12 +87,10 @@ public struct AppPickerSheet: View {
                                 if isAlreadyAdded {
                                     VGStatusBadge("Добавлено", tone: .neutral)
                                 } else {
-                                    Button("Добавить") {
+                                    SakugaButton("Добавить", variant: .primary, impact: .medium, compact: true) {
                                         vm.addApp(name: app.name, bundlePath: app.path, action: .proxy)
                                         dismiss()
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
                                 }
                             }
                             .padding(.horizontal, VGComponentTokens.Row.horizontalPadding)
@@ -108,7 +107,7 @@ public struct AppPickerSheet: View {
 
             HStack {
                 Spacer()
-                Button("Закрыть") {
+                SakugaButton("Закрыть", variant: .secondary, impact: .light, compact: true) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -117,7 +116,7 @@ public struct AppPickerSheet: View {
             .padding(.vertical, VGTokens.Spacing.gridGap)
         }
         .frame(width: 580, height: 480)
-        .background(VGTokens.Colors.backgroundContent)
+        .background(SakugaTheme.background)
         .task {
             isLoading = true
             installedApps = await AppDiscoveryService.shared.scanInstalledApps()

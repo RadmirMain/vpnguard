@@ -10,33 +10,20 @@ public struct DashboardView: View {
                 subtitle: "Состояние изоляции трафика, демонов и проверка утечек"
             ) {
                 HStack(spacing: VGTokens.Spacing.inlineGap) {
-                    Button {
+                    SakugaButton("Обновить", systemImage: "arrow.clockwise", variant: .secondary, impact: .medium) {
                         Task { await vm.refreshStatus(fast: false) }
-                    } label: {
-                        Label("Обновить", systemImage: "arrow.clockwise")
-                            .font(VGTokens.Typography.bodyEmphasis)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
                     .help("Обновить статус и внешний IP")
 
-                    Button {
+                    SakugaButton(
+                        vm.isKillSwitchArmed ? "Отключить" : "Включить",
+                        systemImage: "power",
+                        variant: vm.isKillSwitchArmed ? .danger : .protected,
+                        impact: .high,
+                        isLoading: vm.isTogglingPower
+                    ) {
                         Task { await vm.toggleProtection() }
-                    } label: {
-                        HStack(spacing: VGPrimitives.Space.s6) {
-                            if vm.isTogglingPower {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "power")
-                                    .font(VGTokens.Typography.captionEmphasis)
-                            }
-                            Text(vm.isKillSwitchArmed ? "Отключить" : "Включить")
-                                .font(VGTokens.Typography.bodyEmphasis)
-                        }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(vm.isKillSwitchArmed ? VGTokens.Colors.statusDanger : VGTokens.Colors.statusProtectedFill)
-                    .controlSize(.regular)
                     .disabled(vm.isTogglingPower)
                 }
             }
@@ -143,7 +130,7 @@ public struct DashboardView: View {
                             .frame(width: 48, height: 48)
 
                         Image(systemName: vm.isProtectionActive ? "checkmark.shield.fill" : (vm.isTunnelRecovering ? "exclamationmark.shield.fill" : "shield.slash.fill"))
-                            .font(.system(size: 22, weight: .semibold))
+                            .font(VGTokens.Typography.iconLarge)
                             .foregroundStyle(statusTint)
                     }
                     .accessibilityHidden(true)
@@ -173,6 +160,21 @@ public struct DashboardView: View {
                     }
 
                     Spacer()
+
+                    SakugaToggle(
+                        isOn: Binding(
+                            get: { vm.isKillSwitchArmed },
+                            set: { _ in Task { await vm.toggleProtection() } }
+                        ),
+                        label: vm.isKillSwitchArmed ? "Отключить защиту" : "Включить защиту",
+                        fireImpactBurst: true,
+                        scale: 0.85
+                    )
+                    .disabled(vm.isTogglingPower || vm.isTogglingPause)
+                }
+
+                if vm.isTogglingPower {
+                    SakugaProgress(label: vm.isKillSwitchArmed ? "Деактивация туннеля…" : "Запуск Dual-GID туннеля…")
                 }
 
                 Divider().opacity(0.5)
@@ -330,7 +332,7 @@ public struct DashboardView: View {
                             .monospacedDigit()
                             .foregroundStyle(report.passed ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusWarning)
                     } else {
-                        Text("12-точечная проверка PF, GID 888/889/890, DNS, utun99 и просмотр логов")
+                        Text("14-точечная проверка PF, GID 888/889/890, DNS, utun99 и просмотр логов")
                             .font(VGTokens.Typography.body)
                             .foregroundStyle(VGTokens.Colors.textSecondary)
                     }
@@ -338,30 +340,21 @@ public struct DashboardView: View {
 
                 Spacer()
 
-                Button("Логи и аудит") {
+                SakugaButton("Открыть логи", variant: .secondary, impact: .medium, compact: true) {
                     vm.requestedNavigationSection = .diagnostics
                 }
-                .buttonStyle(.bordered)
 
-                Button {
+                SakugaButton(
+                    vm.isRunningAudit ? "Аудит…" : "Проверить утечки",
+                    systemImage: "play.fill",
+                    variant: .primary,
+                    impact: .high,
+                    compact: true,
+                    isLoading: vm.isRunningAudit
+                ) {
                     vm.requestedNavigationSection = .diagnostics
                     Task { await vm.runSecurityAudit() }
-                } label: {
-                    HStack(spacing: VGPrimitives.Space.s6) {
-                        if vm.isRunningAudit {
-                            ProgressView().controlSize(.small)
-                            Text("Аудит…")
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(VGTokens.Typography.caption)
-                            Text("Проверить утечки")
-                        }
-                    }
-                    .font(VGTokens.Typography.bodyEmphasis)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(VGTokens.Colors.accentPrimary)
-                .controlSize(.regular)
                 .disabled(vm.isRunningAudit)
             }
         }

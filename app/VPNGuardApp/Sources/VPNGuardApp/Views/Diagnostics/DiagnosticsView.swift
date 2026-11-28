@@ -71,25 +71,20 @@ public struct DiagnosticsView: View {
         VStack(spacing: 0) {
             VGPageHeader(
                 title: "Диагностика и логи",
-                subtitle: "12-точечный аудит утечек и санитизированные логи сервисов"
+                subtitle: "14-точечный аудит утечек и санитизированные логи сервисов"
             ) {
                 HStack(spacing: 10) {
-                    Picker("", selection: $selectedTab) {
-                        Text(auditTabLabel).tag(SubTab.audit)
-                        Text(SubTab.logs.rawValue).tag(SubTab.logs)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
-                    .fixedSize()
+                    SakugaTabs(
+                        items: [
+                            SakugaTabItem(id: SubTab.audit, title: auditTabLabel),
+                            SakugaTabItem(id: SubTab.logs, title: SubTab.logs.rawValue)
+                        ],
+                        selection: $selectedTab
+                    )
 
-                    Button {
+                    SakugaButton("Отчёт MD", systemImage: "doc.on.doc", variant: .secondary, impact: .medium) {
                         vm.copyDiagnosticsMarkdownReport()
-                    } label: {
-                        Label("Отчёт MD", systemImage: "doc.on.doc")
-                            .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
                     .help("Скопировать сводный диагностический отчёт в Markdown")
                 }
             }
@@ -136,63 +131,34 @@ public struct DiagnosticsView: View {
         }
     }
 
-    // MARK: - 12-Point Audit Checklist
+    // MARK: - 14-Point Audit Checklist
     private var auditSection: some View {
         VGCard(padding: 18) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Комплексный аудит утечек (vpnguard test)")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("Проверка ядра PF, изоляции GID 888/889/890, mDNS, utun99, netwatch и выходного IP")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: VGTokens.Spacing.gridGap) {
+                        auditHeaderTitle
+                        Spacer(minLength: VGTokens.Spacing.inlineGap)
+                        auditHeaderActions
                     }
 
-                    Spacer()
-
-                    if let report = vm.auditReport {
-                        VGCopyButton(
-                            formatAuditPlain(report),
-                            label: "Скопировать отчёт",
-                            helpText: "Скопировать результаты аудита"
-                        )
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                                .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.75)
-                        )
+                    VStack(alignment: .leading, spacing: VGTokens.Spacing.inlineGap) {
+                        auditHeaderTitle
+                        auditHeaderActions
                     }
+                }
 
-                    Button {
-                        Task { await vm.runSecurityAudit() }
-                    } label: {
-                        HStack(spacing: VGPrimitives.Space.s6) {
-                            if vm.isRunningAudit {
-                                ProgressView().controlSize(.small)
-                                Text("Выполняется…")
-                            } else {
-                                Image(systemName: "play.fill")
-                                    .font(VGTokens.Typography.caption)
-                                Text("Проверить утечки")
-                            }
-                        }
-                        .font(VGTokens.Typography.bodyEmphasis)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(VGTokens.Colors.accentPrimary)
-                    .controlSize(.regular)
-                    .disabled(vm.isRunningAudit)
+                if vm.isRunningAudit {
+                    SakugaProgress(label: "Выполняется 14-точечный аудит утечек…")
                 }
 
                 if currentSessionHoldsGid888() {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.octagon.fill")
                             .foregroundStyle(VGTheme.statusDanger)
+                            .accessibilityHidden(true)
                         Text("Текущая пользовательская сессия всё ещё содержит GID 888 (vpnguard). Выйдите из системы или перезагрузите Mac для полной изоляции профиля браузера.")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(VGTokens.Typography.captionEmphasis)
                             .foregroundStyle(VGTheme.statusDanger)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
@@ -210,8 +176,9 @@ public struct DiagnosticsView: View {
                             : (report.failedCount > 0 ? VGTheme.statusDanger : VGTheme.statusWarning)
                         Image(systemName: report.passed ? "checkmark.circle.fill" : (report.failedCount > 0 ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"))
                             .foregroundStyle(summaryColor)
+                            .accessibilityHidden(true)
                         Text(auditSummaryText(report))
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(VGTokens.Typography.captionStrong)
                             .monospacedDigit()
                             .foregroundStyle(summaryColor)
                         Spacer()
@@ -221,16 +188,18 @@ public struct DiagnosticsView: View {
                         ForEach(report.tests) { test in
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: auditIconName(for: test.status))
-                                    .font(.system(size: 13))
+                                    .font(VGTokens.Typography.body)
                                     .foregroundStyle(auditColor(for: test.status))
                                     .padding(.top, 1)
+                                    .accessibilityHidden(true)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(test.name)
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(VGTokens.Typography.captionStrong)
+                                        .foregroundStyle(VGTokens.Colors.textPrimary)
                                     Text(test.details)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
+                                        .font(VGTokens.Typography.caption)
+                                        .foregroundStyle(VGTokens.Colors.textSecondary)
                                 }
                                 Spacer(minLength: 8)
 
@@ -246,16 +215,58 @@ public struct DiagnosticsView: View {
                 } else if !vm.isRunningAudit {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
+                            .accessibilityHidden(true)
                         Text("Нажмите «Проверить утечки», чтобы выполнить 14 активных тестов изоляции.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.caption)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                         Spacer()
                     }
                     .padding(10)
                     .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
                 }
             }
+        }
+    }
+
+    private var auditHeaderTitle: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Комплексный аудит утечек (vpnguard test)")
+                .font(VGTokens.Typography.sectionTitle)
+                .foregroundStyle(VGTokens.Colors.textPrimary)
+            Text("Проверка ядра PF, изоляции GID 888/889/890, mDNS, utun99, netwatch и выходного IP")
+                .font(VGTokens.Typography.caption)
+                .foregroundStyle(VGTokens.Colors.textSecondary)
+        }
+    }
+
+    private var auditHeaderActions: some View {
+        HStack(spacing: VGTokens.Spacing.inlineGap) {
+            if let report = vm.auditReport {
+                VGCopyButton(
+                    formatAuditPlain(report),
+                    label: "Скопировать отчёт",
+                    helpText: "Скопировать результаты аудита"
+                )
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
+                        .strokeBorder(VGTheme.borderSubtle, lineWidth: 1.2)
+                )
+            }
+
+            SakugaButton(
+                vm.isRunningAudit ? "Выполняется…" : "Проверить утечки",
+                systemImage: "play.fill",
+                variant: .primary,
+                impact: .high,
+                isLoading: vm.isRunningAudit
+            ) {
+                Task { await vm.runSecurityAudit() }
+            }
+            .disabled(vm.isRunningAudit)
         }
     }
 
@@ -266,53 +277,52 @@ public struct DiagnosticsView: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Системные логи (последние 150 строк)")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(VGTokens.Typography.sectionTitle)
+                            .foregroundStyle(VGTokens.Colors.textPrimary)
                         if let snap = vm.diagnosticsSnapshot {
                             Text("Обновлено в \(VGFormatters.formatLocalTimeFromISO(snap.generatedAt))")
-                                .font(.system(size: 11))
+                                .font(VGTokens.Typography.caption)
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                         }
                     }
 
                     Spacer()
 
-                    Toggle("Перенос строк", isOn: $wordWrapEnabled)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11))
-
-                    Toggle("Авто (5с)", isOn: $autoRefreshEnabled)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11))
-
-                    Button {
-                        Task { await vm.loadDiagnosticsLogs(silent: false) }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if vm.isLoadingDiagnostics {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            Text("Обновить")
-                        }
-                        .font(.system(size: 11, weight: .medium))
+                    HStack(spacing: 6) {
+                        Text("Перенос строк")
+                            .font(VGTokens.Typography.caption)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
+                        SakugaCompactToggle(isOn: $wordWrapEnabled, label: "Перенос строк")
                     }
-                    .buttonStyle(.bordered)
+
+                    HStack(spacing: 6) {
+                        Text("Авто (5с)")
+                            .font(VGTokens.Typography.caption)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
+                        SakugaCompactToggle(isOn: $autoRefreshEnabled, label: "Автообновление логов каждые 5 секунд")
+                    }
+
+                    SakugaButton(
+                        "Обновить",
+                        systemImage: "arrow.clockwise",
+                        variant: .secondary,
+                        impact: .medium,
+                        compact: true,
+                        isLoading: vm.isLoadingDiagnostics
+                    ) {
+                        Task { await vm.loadDiagnosticsLogs(silent: false) }
+                    }
                     .disabled(vm.isLoadingDiagnostics)
                 }
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: VGTokens.Spacing.inlineGap) {
-                        Picker("", selection: $selectedSource) {
-                            ForEach(LogSource.allCases) { src in
-                                Text(src.rawValue).tag(src)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
+                        SakugaTabs(
+                            items: LogSource.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                            selection: $selectedSource,
+                            compact: true
+                        )
                         .fixedSize()
 
                         Spacer(minLength: VGTokens.Spacing.inlineGap)

@@ -1,0 +1,719 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 1. SakugaButton
+
+public enum SakugaButtonVariant {
+    case primary
+    case secondary
+    case protected
+    case danger
+}
+
+public enum SakugaImpactTier {
+    case high
+    case medium
+    case light
+}
+
+public struct SakugaButton: View {
+    let title: String
+    let systemImage: String?
+    let variant: SakugaButtonVariant
+    let impact: SakugaImpactTier
+    let fullWidth: Bool
+    let compact: Bool
+    let isLoading: Bool
+    let action: () -> Void
+
+    @Environment(\.sakugaFX) private var fx
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+    @FocusState private var isFocused: Bool
+
+    @State private var stageRect: CGRect = .zero
+    @State private var isInverted: Bool = false
+    @State private var tiltDeg: Double = 0
+    @State private var scaleX: CGFloat = 1
+    @State private var scaleY: CGFloat = 1
+    @State private var isPressed: Bool = false
+
+    public init(
+        _ title: String,
+        systemImage: String? = nil,
+        variant: SakugaButtonVariant = .primary,
+        impact: SakugaImpactTier? = nil,
+        fullWidth: Bool = false,
+        compact: Bool = false,
+        isLoading: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.variant = variant
+        self.impact = impact ?? (variant == .primary || variant == .protected ? .high : .medium)
+        self.fullWidth = fullWidth
+        self.compact = compact
+        self.isLoading = isLoading
+        self.action = action
+    }
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    private var fillColor: Color {
+        if isInverted { return SakugaTheme.ink }
+        switch variant {
+        case .primary: return SakugaTheme.card
+        case .secondary: return SakugaTheme.surface2
+        case .protected: return VGTokens.Colors.statusProtectedFill
+        case .danger: return VGTokens.Colors.statusDanger
+        }
+    }
+
+    private var labelColor: Color {
+        if isInverted { return SakugaTheme.card }
+        switch variant {
+        case .primary, .secondary: return SakugaTheme.ink
+        case .protected, .danger: return .white
+        }
+    }
+
+    private var borderColor: Color {
+        switch variant {
+        case .primary, .secondary: return SakugaTheme.ink
+        case .protected: return SakugaTheme.ink
+        case .danger: return SakugaTheme.ink
+        }
+    }
+
+    public var body: some View {
+        Button {
+            isFocused = false
+            fireAction()
+        } label: {
+            HStack(spacing: compact ? 5 : 7) {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(labelColor)
+                } else if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: compact ? 11.5 : 13, weight: .bold))
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(.system(size: compact ? 12 : 13, weight: .heavy, design: .rounded))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(labelColor)
+            .padding(.horizontal, compact ? 11 : 16)
+            .padding(.vertical, compact ? 6 : 9)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background(
+                RoundedRectangle(cornerRadius: SakugaTheme.Metrics.controlRadius, style: .continuous)
+                    .fill(fillColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: SakugaTheme.Metrics.controlRadius, style: .continuous)
+                    .strokeBorder(isFocused ? SakugaTheme.accent : borderColor, lineWidth: isFocused ? 2.8 : SakugaTheme.Metrics.borderWidth)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: SakugaTheme.Metrics.controlRadius, style: .continuous)
+                    .fill(isInverted ? Color.clear : SakugaTheme.softShadow)
+                    .offset(
+                        x: isPressed ? 1 : SakugaTheme.Metrics.compactShadowOffset.width,
+                        y: isPressed ? 1.5 : SakugaTheme.Metrics.compactShadowOffset.height
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .focused($isFocused)
+        .scaleEffect(x: scaleX, y: scaleY)
+        .rotationEffect(.degrees(tiltDeg))
+        .opacity(isEnabled ? 1.0 : 0.48)
+        .sakugaStageFrame($stageRect)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard isEnabled, !isPressed else { return }
+                    isPressed = true
+                    if !isCalm {
+                        withAnimation(.spring(response: 0.14, dampingFraction: 0.55)) {
+                            scaleX = variant == .primary ? 1.12 : 1.08
+                            scaleY = variant == .primary ? 0.72 : 0.82
+                        }
+                        if impact == .high {
+                            fx?.triggerButtonPress(rect: stageRect)
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    isPressed = false
+                    isFocused = false
+                    if !isCalm {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.48)) {
+                            scaleX = 1.0
+                            scaleY = 1.0
+                        }
+                    }
+                }
+        )
+    }
+
+    private func fireAction() {
+        guard isEnabled, !isLoading else { return }
+        if !isCalm {
+            switch impact {
+            case .high:
+                isInverted = true
+                tiltDeg = -4.0
+                scaleX = 1.18
+                scaleY = 0.84
+                fx?.triggerHighImpact(rect: stageRect, word: .don)
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    isInverted = false
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.44)) {
+                        tiltDeg = 0
+                        scaleX = 0.92
+                        scaleY = 1.16
+                    }
+                    try? await Task.sleep(nanoseconds: 110_000_000)
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.52)) {
+                        scaleX = 1.0
+                        scaleY = 1.0
+                    }
+                }
+            case .medium:
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.48)) {
+                    scaleX = 1.12
+                    scaleY = 0.88
+                }
+                fx?.triggerSecondaryClick(rect: stageRect)
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 90_000_000)
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.55)) {
+                        scaleX = 1.0
+                        scaleY = 1.0
+                    }
+                }
+            case .light:
+                withAnimation(.spring(response: 0.18, dampingFraction: 0.6)) {
+                    scaleX = 1.05
+                    scaleY = 0.94
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.65)) {
+                        scaleX = 1.0
+                        scaleY = 1.0
+                    }
+                }
+            }
+        }
+        action()
+    }
+}
+
+// MARK: - 2. SakugaToggle (43-Frame Painted Liquid Switch)
+
+public struct SakugaToggle: View {
+    @Binding var isOn: Bool
+    var label: String
+    var fireImpactBurst: Bool
+    var scale: CGFloat
+
+    @ObservedObject private var spriteCache = SakugaToggleSpriteCache.shared
+    @Environment(\.sakugaFX) private var fx
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+    @FocusState private var isFocused: Bool
+
+    @State private var stageRect: CGRect = .zero
+    @State private var sequence: [Int] = [0]
+    @State private var seqPos: Int = 0
+    @State private var isPlaying: Bool = false
+    @State private var lastSyncOn: Bool?
+
+    public init(
+        isOn: Binding<Bool>,
+        label: String = "Переключатель",
+        fireImpactBurst: Bool = true,
+        scale: CGFloat = 1.0
+    ) {
+        _isOn = isOn
+        self.label = label
+        self.fireImpactBurst = fireImpactBurst
+        self.scale = scale
+    }
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    private var currentFrameIndex: Int {
+        guard !sequence.isEmpty else { return isOn ? SakugaToggleSprites.frameCount - 1 : 0 }
+        return sequence[min(sequence.count - 1, max(0, seqPos))]
+    }
+
+    public var body: some View {
+        let hitW: CGFloat = 76 * scale
+        let hitH: CGFloat = 38 * scale
+        let spriteW: CGFloat = 106 * scale
+        let spriteH: CGFloat = 115 * scale
+
+        Button {
+            guard isEnabled else { return }
+            isFocused = false
+            let next = !isOn
+            isOn = next
+            playTransition(to: next, fromUser: true)
+        } label: {
+            ZStack {
+                if let cgImage = spriteFrame(at: currentFrameIndex) {
+                    Image(decorative: cgImage, scale: 2.0)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: spriteW, height: spriteH)
+                        .offset(y: -22 * scale)
+                        .allowsHitTesting(false)
+                } else {
+                    // Crisp Sakuga vector fallback while background sprite decode runs or if unavailable
+                    ZStack(alignment: isOn ? .trailing : .leading) {
+                        Capsule()
+                            .fill(isOn ? SakugaTheme.accent : SakugaTheme.track)
+                            .frame(width: hitW, height: hitH)
+                            .overlay(Capsule().strokeBorder(SakugaTheme.ink, lineWidth: 2))
+                            .background(
+                                Capsule()
+                                    .fill(SakugaTheme.softShadow)
+                                    .offset(x: 2, y: 2.5)
+                            )
+
+                        Circle()
+                            .fill(SakugaTheme.card)
+                            .frame(width: hitH - 8, height: hitH - 8)
+                            .overlay(Circle().strokeBorder(SakugaTheme.ink, lineWidth: 2))
+                            .padding(4)
+                    }
+                    .animation(.spring(response: 0.25, dampingFraction: 0.65), value: isOn)
+                }
+            }
+            .frame(width: hitW, height: hitH)
+            .overlay(
+                Capsule()
+                    .strokeBorder(isFocused ? SakugaTheme.accent : .clear, lineWidth: 2.5)
+                    .padding(-3)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .focused($isFocused)
+        .opacity(isEnabled ? 1.0 : 0.5)
+        .sakugaStageFrame($stageRect)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "Включено" : "Отключено")
+        .onAppear {
+            spriteCache.ensureLoaded()
+            lastSyncOn = isOn
+            sequence = [isOn ? SakugaToggleSprites.frameCount - 1 : 0]
+            seqPos = 0
+            isPlaying = false
+        }
+        .onChange(of: isOn) { _, newValue in
+            if lastSyncOn != newValue {
+                playTransition(to: newValue, fromUser: false)
+            }
+        }
+        .onChange(of: isEnabled) { _, nowEnabled in
+            // Re-sync if an async toggle failed/rolled back and isOn stayed at its previous value
+            if nowEnabled, lastSyncOn != isOn {
+                playTransition(to: isOn, fromUser: false)
+            }
+        }
+        .task(id: isPlaying) {
+            guard isPlaying else { return }
+            let frameNs: UInt64 = 33_333_333 // ~30 fps
+            while isPlaying && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: frameNs)
+                if Task.isCancelled { break }
+                if seqPos < sequence.count - 1 {
+                    seqPos += 1
+                } else {
+                    isPlaying = false
+                }
+            }
+        }
+    }
+
+    private func spriteFrame(at index: Int) -> CGImage? {
+        let frames = spriteCache.frames
+        guard !frames.isEmpty else { return nil }
+        let safeIdx = min(frames.count - 1, max(0, index))
+        return frames[safeIdx]
+    }
+
+    private func playTransition(to on: Bool, fromUser: Bool) {
+        lastSyncOn = on
+        let nextSeq = on ? SakugaToggleSprites.onSequence : SakugaToggleSprites.offSequence
+        sequence = nextSeq
+        if isCalm {
+            seqPos = max(0, nextSeq.count - 1)
+            isPlaying = false
+        } else {
+            seqPos = 0
+            isPlaying = true
+            if fromUser && fireImpactBurst {
+                if on {
+                    fx?.triggerHighImpact(rect: stageRect, word: .don)
+                } else {
+                    fx?.triggerMediumImpact(rect: stageRect, word: .kachi)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 2b. SakugaCompactToggle (Lightweight Vector Capsule Toggle)
+
+/// Lightweight Paper & Ink capsule toggle for dense lists and settings (no sprites, smoke, or SFX).
+public struct SakugaCompactToggle: View {
+    @Binding var isOn: Bool
+    var label: String
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+    @FocusState private var isFocused: Bool
+
+    public init(isOn: Binding<Bool>, label: String = "Переключатель") {
+        _isOn = isOn
+        self.label = label
+    }
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    public var body: some View {
+        Button {
+            guard isEnabled else { return }
+            isFocused = false
+            withAnimation(isCalm ? .easeOut(duration: 0.1) : .spring(response: 0.24, dampingFraction: 0.62)) {
+                isOn.toggle()
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? SakugaTheme.primary : SakugaTheme.track)
+                    .frame(width: 38, height: 22)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                isFocused ? SakugaTheme.accent : SakugaTheme.ink,
+                                lineWidth: isFocused ? 2.4 : 1.8
+                            )
+                    )
+                    .background(
+                        Capsule()
+                            .fill(SakugaTheme.softShadow)
+                            .offset(x: 1.5, y: 2)
+                    )
+
+                Circle()
+                    .fill(SakugaTheme.card)
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().strokeBorder(SakugaTheme.ink, lineWidth: 1.8))
+                    .padding(3)
+            }
+            .padding(.trailing, 1.5)
+            .padding(.bottom, 2)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .focused($isFocused)
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "Включено" : "Отключено")
+    }
+}
+
+// MARK: - 3. SakugaCheckbox
+
+public struct SakugaCheckbox: View {
+    @Binding var isChecked: Bool
+    var label: String?
+    var lightMode: Bool
+
+    @Environment(\.sakugaFX) private var fx
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+    @FocusState private var isFocused: Bool
+
+    @State private var stageRect: CGRect = .zero
+    @State private var boxScale: CGFloat = 1.0
+    @State private var boxRotation: Double = 0.0
+    @State private var trimEnd: CGFloat = 0.0
+
+    public init(isChecked: Binding<Bool>, label: String? = nil, lightMode: Bool = true) {
+        _isChecked = isChecked
+        self.label = label
+        self.lightMode = lightMode
+    }
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    public var body: some View {
+        Button {
+            guard isEnabled else { return }
+            isFocused = false
+            let next = !isChecked
+            isChecked = next
+            animateChange(checked: next)
+        } label: {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(SakugaTheme.card)
+                        .frame(width: 20, height: 20)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(isFocused ? SakugaTheme.accent : SakugaTheme.ink, lineWidth: isFocused ? 2.6 : 2)
+                        )
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(SakugaTheme.softShadow)
+                                .offset(x: 2, y: 2.5)
+                        )
+
+                    CheckmarkShape()
+                        .trim(from: 0, to: trimEnd)
+                        .stroke(SakugaTheme.ink, style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
+                        .frame(width: 12, height: 12)
+                }
+                .scaleEffect(boxScale)
+                .rotationEffect(.degrees(boxRotation))
+                .sakugaStageFrame($stageRect)
+
+                if let label {
+                    Text(label)
+                        .font(VGTokens.Typography.body)
+                        .foregroundStyle(SakugaTheme.ink)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .focused($isFocused)
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .onAppear {
+            trimEnd = isChecked ? 1.0 : 0.0
+        }
+        .onChange(of: isChecked) { _, next in
+            withAnimation(.easeOut(duration: isCalm ? 0.08 : 0.22)) {
+                trimEnd = next ? 1.0 : 0.0
+            }
+        }
+        .accessibilityLabel(label ?? "Выбрать")
+        .accessibilityValue(isChecked ? "Выбрано" : "Не выбрано")
+    }
+
+    private func animateChange(checked: Bool) {
+        if !isCalm {
+            fx?.triggerCheckbox(rect: stageRect, checked: checked, light: lightMode)
+            boxScale = 0.72
+            boxRotation = 6.0
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.45)) {
+                boxScale = 1.0
+                boxRotation = 0.0
+            }
+        }
+        withAnimation(.easeOut(duration: isCalm ? 0.08 : 0.22)) {
+            trimEnd = checked ? 1.0 : 0.0
+        }
+    }
+}
+
+private struct CheckmarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + rect.width * 0.12, y: rect.minY + rect.height * 0.55))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.42, y: rect.minY + rect.height * 0.85))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.90, y: rect.minY + rect.height * 0.18))
+        return p
+    }
+}
+
+// MARK: - 4. SakugaTabs
+
+public struct SakugaTabItem<ID: Hashable>: Identifiable {
+    public let id: ID
+    public let title: String
+
+    public init(id: ID, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
+public struct SakugaTabs<ID: Hashable>: View {
+    let items: [SakugaTabItem<ID>]
+    @Binding var selection: ID
+    var compact: Bool
+
+    @Namespace private var tabNamespace
+    @Environment(\.sakugaFX) private var fx
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+    @FocusState private var focusedTab: ID?
+
+    @State private var itemRects: [ID: CGRect] = [:]
+
+    public init(items: [SakugaTabItem<ID>], selection: Binding<ID>, compact: Bool = false) {
+        self.items = items
+        _selection = selection
+        self.compact = compact
+    }
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    public var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                let isSelected = item.id == selection
+                let isTabFocused = focusedTab == item.id
+                Button {
+                    focusedTab = nil
+                    guard selection != item.id else { return }
+                    let oldIdx = items.firstIndex(where: { $0.id == selection }) ?? 0
+                    let dir: CGFloat = index >= oldIdx ? 1 : -1
+                    withAnimation(isCalm ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.62)) {
+                        selection = item.id
+                    }
+                    if !isCalm, let rect = itemRects[item.id] {
+                        fx?.triggerTabLand(rect: rect, direction: dir)
+                    }
+                } label: {
+                    Text(item.title)
+                        .font(.system(size: compact ? 11.5 : 12.5, weight: isSelected ? .heavy : .semibold, design: .rounded))
+                        .foregroundStyle(isSelected ? SakugaTheme.ink : SakugaTheme.dim)
+                        .padding(.horizontal, compact ? 10 : 14)
+                        .padding(.vertical, compact ? 5 : 7)
+                        .offset(y: isSelected ? -1.5 : 0)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(SakugaTheme.card)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(isTabFocused ? SakugaTheme.accent : SakugaTheme.ink, lineWidth: isTabFocused ? 2.4 : 2)
+                                    )
+                                    .matchedGeometryEffect(id: "sakugaTabIndicator", in: tabNamespace)
+                            } else if isTabFocused {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(SakugaTheme.accent, lineWidth: 2)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .focusable()
+                .focused($focusedTab, equals: item.id)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { itemRects[item.id] = geo.frame(in: .named("sakugaStage")) }
+                            .onChange(of: geo.frame(in: .named("sakugaStage"))) { _, f in itemRects[item.id] = f }
+                    }
+                )
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(SakugaTheme.surface2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(SakugaTheme.ink, lineWidth: SakugaTheme.Metrics.borderWidth)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(SakugaTheme.softShadow)
+                .offset(x: 2, y: 3)
+        )
+    }
+}
+
+// MARK: - 5. SakugaProgress (Surge Bar + Leading Storm Cloud)
+
+public struct SakugaProgress: View {
+    var progress: Double?
+    var label: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+
+    public init(progress: Double? = nil, label: String = "Подключение…") {
+        self.progress = progress
+        self.label = label
+    }
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    public var body: some View {
+        TimelineView(.animation(paused: isCalm)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let p = progress ?? (0.5 + 0.38 * sin(t * 2.4))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(label)
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(SakugaTheme.ink)
+                    Spacer()
+                    if let progress {
+                        Text("\(Int(progress * 100))%")
+                            .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(SakugaTheme.accentFill)
+                    }
+                }
+
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let fillW = max(14, w * CGFloat(SakugaMath.clamp(p, 0.05, 1.0)))
+
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(SakugaTheme.card)
+                            .overlay(Capsule().strokeBorder(SakugaTheme.ink, lineWidth: 2))
+
+                        Capsule()
+                            .fill(SakugaTheme.accent)
+                            .frame(width: fillW)
+                            .overlay(alignment: .topLeading) {
+                                // Comic specular highlight
+                                HStack(spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.white.opacity(0.9))
+                                        .frame(width: 9, height: 5)
+                                        .rotationEffect(.degrees(-20))
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Color.white.opacity(0.9))
+                                        .frame(width: 5, height: 5)
+                                        .rotationEffect(.degrees(-20))
+                                }
+                                .padding(.leading, 10)
+                                .padding(.top, 3)
+                            }
+                            .clipShape(Capsule())
+                            .overlay(Capsule().strokeBorder(SakugaTheme.ink, lineWidth: 2))
+                    }
+                }
+                .frame(height: 16)
+            }
+        }
+    }
+}

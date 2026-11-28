@@ -13,64 +13,74 @@ public struct MenuBarExtraView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 12) {
-            // MARK: - Compact Status Header
-            statusHeader
+        SakugaStageContainer(isPopover: true) {
+            VStack(spacing: 12) {
+                // MARK: - Compact Status Header
+                statusHeader
 
-            // MARK: - Inline Popover Error Banner
-            if let toast = vm.toastMessage, vm.toastIsError {
-                popoverErrorBanner(message: toast)
-            }
-
-            // MARK: - Update / Backend Sync Quick Banner
-            if releaseUpdater.isUpdateAvailable || releaseUpdater.backendSyncNeeded || vm.updateCheckResult?.updateAvailable == true {
-                updateBanner
-            }
-
-            // MARK: - Public Wi-Fi Pause Banner / Action
-            if let pauseEnd = vm.pauseEndDate, vm.isPauseActive {
-                activePauseBanner(endDate: pauseEnd)
-            } else if vm.isProtectionActive {
-                pauseActionRow
-            }
-
-            // MARK: - Connection & Health Card
-            VGCard(padding: 12) {
-                VStack(alignment: .leading, spacing: 10) {
-                    activeServerRow
-                    Divider().opacity(0.45)
-                    exitIpRow
-                    Divider().opacity(0.45)
-                    healthRow
+                if vm.isTogglingPower {
+                    SakugaProgress(label: vm.isKillSwitchArmed ? "Отключение защиты…" : "Запуск туннеля…")
+                        .padding(.horizontal, 4)
                 }
+
+                // MARK: - Inline Popover Error Banner
+                if let toast = vm.toastMessage, vm.toastIsError {
+                    popoverErrorBanner(message: toast)
+                }
+
+                // MARK: - Update / Backend Sync Quick Banner
+                if releaseUpdater.isUpdateAvailable || releaseUpdater.backendSyncNeeded || vm.updateCheckResult?.updateAvailable == true {
+                    updateBanner
+                }
+
+                // MARK: - Public Wi-Fi Pause Banner / Action
+                if let pauseEnd = vm.pauseEndDate, vm.isPauseActive {
+                    activePauseBanner(endDate: pauseEnd)
+                } else if vm.isProtectionActive {
+                    pauseActionRow
+                }
+
+                // MARK: - Connection & Health Card
+                VGCard(padding: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        activeServerRow
+                        Divider().opacity(0.45)
+                        exitIpRow
+                        Divider().opacity(0.45)
+                        healthRow
+                    }
+                }
+
+                // MARK: - Protected Browser
+                protectedBrowserButton
+
+                // MARK: - Bottom Actions
+                bottomActions
             }
-
-            // MARK: - Protected Browser
-            protectedBrowserButton
-
-            // MARK: - Bottom Actions
-            bottomActions
+            .padding(.horizontal, VGComponentTokens.Popover.padding)
+            .padding(.top, 22)
+            .padding(.bottom, VGComponentTokens.Popover.padding)
+            .frame(width: VGComponentTokens.Popover.width)
+            .background(VGTokens.Colors.backgroundContent)
+            .background(MenuBarWindowAnchor())
         }
-        .padding(VGComponentTokens.Popover.padding)
-        .frame(width: VGComponentTokens.Popover.width)
-        .background(VGTokens.Colors.backgroundContent)
-        .background(MenuBarWindowAnchor())
         .onAppear {
             vm.refreshBrowserAvailability()
         }
     }
 
     private func popoverErrorBanner(message: String) -> some View {
-        VGCard(padding: 10, accentBorder: VGTheme.statusDanger.opacity(0.45)) {
+        VGCard(padding: 10, accentBorder: VGTheme.statusDanger.opacity(0.6)) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(VGTokens.Typography.captionStrong)
                     .foregroundStyle(VGTheme.statusDanger)
                     .padding(.top, 1)
+                    .accessibilityHidden(true)
 
                 Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.primary)
+                    .font(VGTokens.Typography.caption)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .lineLimit(4)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
@@ -116,30 +126,39 @@ public struct MenuBarExtraView: View {
                     Circle()
                         .fill(tint.opacity(0.15))
                         .frame(width: 36, height: 36)
-                        .shadow(color: vm.isProtectionActive ? tint.opacity(0.28) : .clear, radius: 8)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(SakugaTheme.ink, lineWidth: 1.5)
+                        )
+                        .background(
+                            Circle()
+                                .fill(SakugaTheme.softShadow)
+                                .offset(x: 1.5, y: 2)
+                        )
 
                     Image(systemName: vm.isProtectionActive ? "shield.lefthalf.filled" : (isPaused ? "pause.circle.fill" : (isRecovering ? "exclamationmark.shield.fill" : "shield.slash.fill")))
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(VGTokens.Typography.iconMedium)
                         .foregroundStyle(tint)
+                        .accessibilityHidden(true)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(vm.isProtectionActive ? "Защита активна" : (isPaused ? "Авторизация Wi-Fi" : (isRecovering ? "Kill-Switch активен" : "Защита отключена")))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(VGTokens.Typography.cardTitle)
+                        .foregroundStyle(VGTokens.Colors.textPrimary)
 
                     if let pauseEnd = vm.pauseEndDate, isPaused {
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
                             let countdown = VGFormatters.formatCountdown(until: pauseEnd, now: context.date) ?? "00:00"
                             Text("Автовозврат через \(countdown)")
-                                .font(.system(size: 11))
+                                .font(VGTokens.Typography.caption)
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                         }
                     } else {
                         Text(headerSubtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.caption)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -147,24 +166,19 @@ public struct MenuBarExtraView: View {
 
                 Spacer(minLength: 8)
 
-                if vm.isTogglingPower {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 38, height: 22)
-                } else {
-                    Toggle("", isOn: Binding(
+                SakugaToggle(
+                    isOn: Binding(
                         get: { vm.isKillSwitchArmed },
                         set: { _ in
                             Task { await vm.toggleProtection() }
                         }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .tint(isRecovering ? VGTheme.statusWarning : VGTheme.statusProtected)
-                    .disabled(vm.isTogglingPause)
-                    .help(vm.isKillSwitchArmed ? "Отключить защиту VPNGuard" : "Включить защиту VPNGuard")
-                }
+                    ),
+                    label: vm.isKillSwitchArmed ? "Отключить защиту VPNGuard" : "Включить защиту VPNGuard",
+                    fireImpactBurst: true,
+                    scale: 0.72
+                )
+                .disabled(vm.isTogglingPause || vm.isTogglingPower)
+                .help(vm.isKillSwitchArmed ? "Отключить защиту VPNGuard" : "Включить защиту VPNGuard")
             }
         }
     }
@@ -187,73 +201,62 @@ public struct MenuBarExtraView: View {
 
     private var updateBanner: some View {
         let isBackendSync = releaseUpdater.backendSyncNeeded && !releaseUpdater.isUpdateAvailable
-        return VGCard(padding: 10, accentBorder: (isBackendSync ? VGTheme.statusWarning : VGTheme.accentPrimary).opacity(0.35)) {
+        return VGCard(padding: 10, accentBorder: (isBackendSync ? VGTheme.statusWarning : VGTheme.accentPrimary).opacity(0.6)) {
             HStack(spacing: 10) {
                 Image(systemName: isBackendSync ? "wrench.and.screwdriver.fill" : "arrow.down.app.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(VGTokens.Typography.iconMedium)
                     .foregroundStyle(isBackendSync ? VGTheme.statusWarning : VGTheme.accentPrimary)
+                    .accessibilityHidden(true)
 
                 Text(isBackendSync ? "Нужно обновить демоны" : "Доступно обновление")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(VGTokens.Typography.captionStrong)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
 
                 Spacer()
 
-                Button("Обновить") {
+                SakugaButton("Обновить", variant: .primary, impact: .medium, compact: true) {
                     vm.requestedOpenUpdateSheet = true
                     onOpenSettings()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
         }
     }
 
     private func activePauseBanner(endDate: Date) -> some View {
-        VGCard(padding: 10, accentBorder: VGTheme.statusWarning.opacity(0.35)) {
+        VGCard(padding: 10, accentBorder: VGTheme.statusWarning.opacity(0.6)) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(VGTokens.Typography.captionStrong)
                         .foregroundStyle(VGTheme.statusWarning)
+                        .accessibilityHidden(true)
                     Text("Авторизация Wi-Fi (Captive Portal)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(VGTokens.Typography.captionStrong)
+                        .foregroundStyle(VGTokens.Colors.textPrimary)
                     Spacer()
                     TimelineView(.periodic(from: .now, by: 1.0)) { context in
                         Text(VGFormatters.formatCountdown(until: endDate, now: context.date) ?? "00:00")
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .font(VGTokens.Typography.monoCaptionEmphasis)
                             .monospacedDigit()
                             .foregroundStyle(VGTheme.statusWarning)
                     }
                 }
 
                 Text("Трафик вне песочницы (GID 888) временно идёт напрямую. Защита вернётся автоматически после входа или по таймеру.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.micro)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: VGTokens.Spacing.inlineGap) {
-                    Button {
+                    SakugaButton("Вернуть защиту", variant: .protected, impact: .high, fullWidth: true, compact: true) {
                         Task { await vm.resumeFromPauseNow() }
-                    } label: {
-                        Text("Вернуть защиту")
-                            .font(VGTokens.Typography.captionEmphasis)
-                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(VGTokens.Colors.statusProtectedFill)
-                    .controlSize(.small)
                     .disabled(vm.isTogglingPause)
 
-                    Button {
+                    SakugaButton("15 мин", variant: .secondary, impact: .light, compact: true) {
                         Task { await vm.pauseForWifi(seconds: 900) }
-                    } label: {
-                        Text("15 мин")
-                            .font(VGTokens.Typography.captionEmphasis)
-                            .monospacedDigit()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .monospacedDigit()
                     .disabled(vm.isTogglingPause)
                 }
             }
@@ -269,12 +272,13 @@ public struct MenuBarExtraView: View {
                     ProgressView().controlSize(.mini)
                 } else {
                     Image(systemName: "wifi")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(VGTokens.Typography.captionEmphasis)
                         .foregroundStyle(VGTheme.statusWarning)
+                        .accessibilityHidden(true)
                 }
                 Text("Авторизация Wi-Fi (Captive Portal)")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .font(VGTokens.Typography.captionEmphasis)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                 Spacer()
                 Text("5 мин")
                     .font(VGTokens.Typography.caption)
@@ -292,20 +296,20 @@ public struct MenuBarExtraView: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Активный сервер")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.microEmphasis)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
 
                 let serverName = vm.activeServer?.name ?? vm.status.activeServerName ?? "Не выбран"
                 Text(serverName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .font(VGTokens.Typography.captionStrong)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let relayIp = vm.status.relayIp, !relayIp.isEmpty {
                     Text("Релей: \(relayIp)")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(VGTokens.Typography.monoMicro)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                 }
             }
 
@@ -333,17 +337,18 @@ public struct MenuBarExtraView: View {
                             ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 10))
+                                .font(VGTokens.Typography.micro)
+                                .accessibilityHidden(true)
                         }
                         Text("Сменить")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(VGTokens.Typography.captionEmphasis)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous)
-                            .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.75)
+                            .strokeBorder(VGTheme.borderSubtle, lineWidth: 1.2)
                     )
                 }
                 .menuStyle(.borderlessButton)
@@ -358,8 +363,8 @@ public struct MenuBarExtraView: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Выходной IP")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.microEmphasis)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
 
                 HStack(spacing: 6) {
                     if vm.isResolvingExitIP && vm.status.exitIp == nil {
@@ -367,9 +372,9 @@ public struct MenuBarExtraView: View {
                             .controlSize(.mini)
                     }
                     Text(exitIpDisplayText)
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(VGTokens.Typography.monoCaptionEmphasis)
                         .monospacedDigit()
-                        .foregroundStyle(vm.status.exitIp != nil ? .primary : .secondary)
+                        .foregroundStyle(vm.status.exitIp != nil ? VGTokens.Colors.textPrimary : VGTokens.Colors.textSecondary)
 
                     if let ip = vm.status.exitIp, !ip.isEmpty {
                         VGCopyButton(ip, helpText: "Скопировать выходной IP")
@@ -381,8 +386,8 @@ public struct MenuBarExtraView: View {
 
             if let loc = vm.status.exitLocation, !loc.isEmpty {
                 Text(loc)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.caption)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
                     .multilineTextAlignment(.trailing)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -419,16 +424,17 @@ public struct MenuBarExtraView: View {
                 Circle()
                     .fill(tunnelHealthy ? VGTheme.statusProtected : VGTheme.statusDanger)
                     .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
 
                 if vm.isProtectionActive, vm.tunnelHealthOk == true, let ms = vm.tunnelLatencyMs {
                     Text("\(vm.status.utunInterface ?? "utun99") · \(ms) мс")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(VGTokens.Typography.monoCaptionEmphasis)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                 } else {
                     Text(tunnelHealthy ? (vm.status.utunInterface ?? "utun99") : "Туннель не активен")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.captionEmphasis)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                 }
             }
 
@@ -436,15 +442,16 @@ public struct MenuBarExtraView: View {
 
             HStack(spacing: 4) {
                 Image(systemName: "shield.checkered")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.micro)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                    .accessibilityHidden(true)
                 Text("Утечек остановлено:")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(VGTokens.Typography.caption)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
                 Text("\(vm.status.pfBlockedPackets)")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(VGTokens.Typography.monoCaptionEmphasis)
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
             }
             .help("Количество попыток утечки, заблокированных PF Kill-Switch")
         }
@@ -462,12 +469,13 @@ public struct MenuBarExtraView: View {
                         ProgressView().controlSize(.mini)
                     } else {
                         Image(systemName: "safari")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(canLaunch ? VGTheme.accentPrimary : .secondary)
+                            .font(VGTokens.Typography.captionEmphasis)
+                            .foregroundStyle(canLaunch ? VGTheme.accentPrimary : VGTokens.Colors.textSecondary)
+                            .accessibilityHidden(true)
                     }
                     Text("Открыть защищённый браузер")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(canLaunch ? .primary : .secondary)
+                        .font(VGTokens.Typography.captionEmphasis)
+                        .foregroundStyle(canLaunch ? VGTokens.Colors.textPrimary : VGTokens.Colors.textSecondary)
                     Spacer()
                     Image(systemName: "arrow.up.right")
                         .font(VGTokens.Typography.caption)
@@ -488,8 +496,8 @@ public struct MenuBarExtraView: View {
             if !vm.hasSupportedBrowser {
                 HStack(spacing: 6) {
                     Text("Не найден Chrome / Brave / Edge / Arc")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .font(VGTokens.Typography.micro)
+                        .foregroundStyle(VGTokens.Colors.textSecondary)
                     Spacer()
                     Button(copiedBrewCommand ? "Скопировано" : "brew install") {
                         NSPasteboard.general.clearContents()
@@ -500,7 +508,7 @@ public struct MenuBarExtraView: View {
                         }
                     }
                     .buttonStyle(.borderless)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(VGTokens.Typography.microEmphasis)
                     .foregroundStyle(VGTheme.accentPrimary)
                 }
                 .padding(.horizontal, 4)

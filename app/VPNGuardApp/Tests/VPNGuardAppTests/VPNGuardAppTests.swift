@@ -360,4 +360,37 @@ final class VPNGuardAppTests: XCTestCase {
         XCTAssertEqual(finalConn.ruleDisplay, "final")
         XCTAssertEqual(finalConn.dnsDisplay, "—")
     }
+
+    func testSakugaSpringWordsAndToggleSprites() {
+        let spring = SakugaSpring(x: 0.0, k: 300, d: 20)
+        spring.to = 1.0
+        for _ in 0..<120 {
+            spring.step(dt: 1.0 / 60.0)
+        }
+        XCTAssertTrue(spring.isSettled)
+        XCTAssertEqual(spring.x, 1.0, accuracy: 0.01)
+
+        for word in SakugaWord.allCases {
+            let shape = SakugaWordShape.shape(for: word)
+            XCTAssertGreaterThan(shape.width, 0)
+            XCTAssertGreaterThan(shape.height, 0)
+            XCTAssertFalse(shape.path.isEmpty)
+        }
+
+        XCTAssertEqual(SakugaToggleSprites.decodeAndDownsampleFrames().count, 43)
+    }
+
+    func testSakugaSpringHandlesLargeDtSpikeWithoutHangOrNaN() {
+        let spring = SakugaSpring(x: 0.0, k: 300, d: 20)
+        spring.to = 1.0
+
+        let start = Date()
+        for _ in 0..<100 {
+            let value = spring.step(dt: 600.0)
+            XCTAssertFalse(value.isNaN)
+            XCTAssertFalse(value.isInfinite)
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 0.25)
+    }
 }

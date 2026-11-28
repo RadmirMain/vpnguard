@@ -1,41 +1,39 @@
 ---
 trigger: glob
-globs:
-  - "app/VPNGuardApp/**/*.swift"
+globs: "app/VPNGuardApp/**/*.swift"
 ---
 
-# VPNGuardApp Design System Rules (macOS 14+ SwiftUI / AppKit)
+# VPNGuardApp Design System Rules (Sakuga VFX • macOS 14+ SwiftUI / AppKit)
 
-These rules govern all UI work in `app/VPNGuardApp/` and must be followed for every new screen, sheet, popover, or component.
+These rules govern all UI work in `app/VPNGuardApp/` and must be followed for every new screen, sheet, popover, or component so the Sakuga VFX aesthetic is preserved and never regresses to generic macOS vibrancy.
 
-## 1. Single Source of Truth: `VGTokens` & `VGComponentTokens`
-- **Always** use `VGTokens` and `VGComponentTokens` from `Views/Common/DesignTokens.swift` for colors, typography, spacing, corner radii, and motion.
-- **Never** hardcode raw `Color(red:green:blue:)`, `.white`, `.black`, `.orange`, `.green`, `.indigo`, `.font(.system(size: ...))`, or arbitrary spacing/radius literals in views.
-- **Never** extend or add new tokens to `VGTheme` (`Views/Common/DesignSystem.swift`). `VGTheme` is a legacy compatibility proxy only; new code must reference `VGTokens` / `VGComponentTokens` directly.
+## 1. Single Source of Truth: `SakugaTheme`, `VGTokens` & `VGComponentTokens`
+- **Always** use `SakugaTheme` (`Views/Sakuga/SakugaTheme.swift`) and `VGTokens` / `VGComponentTokens` (`Views/Common/DesignTokens.swift`) for colors, borders, hard shadows, typography, spacing, and radii.
+- **Never** hardcode raw `Color(red:green:blue:)`, `.white`, `.black`, `.orange`, `.green`, `.indigo`, or arbitrary spacing/radius literals in views.
+- **Opaque Paper & Ink (No Blur / Vibrancy):** Never use `.regularMaterial`, `.ultraThinMaterial`, or translucent macOS blur over Sakuga surfaces. Surfaces must be crisp, opaque **Paper & Ink** (`#FFFFFF` / `#F8F7FD` with `#1D1A4A` ink outline and `#B8B3FF` hard offset shadow in Light mode) or **Midnight Ink** (`#1D1A3C` / `#13112A` with `#F2F0FF` ink outline and `#4A409E` hard offset shadow in Dark mode).
+- **Never** extend or add new tokens to `VGTheme` (`Views/Common/DesignSystem.swift`). `VGTheme` is a legacy compatibility proxy only.
 
-## 2. Adaptive Light & Dark Aqua + WCAG AA Contrast
-- All custom colors must adapt to both `.darkAqua` and `.aqua` via `VGTokens.Colors`.
-- Maintain **≥ 4.5:1** contrast for normal text and **≥ 3:1** for icons/UI boundaries in both appearances.
-- For white text (`VGTokens.Colors.textOnAccent`) on green protection CTAs (e.g., `.borderedProminent`), always use `VGTokens.Colors.statusProtectedFill` (≥ 5.4:1), never `statusProtected` (which is calibrated for foreground text/icons).
-- Never dim disabled rows with low `.opacity(...)` if it drops text below readable contrast; prefer `.tertiary` foreground styles or explicit status badges.
+## 2. Sakuga VFX Architecture & Performance Invariants
+- **Native Canvas Overlay:** All particles, bursts, smoke puffs, slashes, and vector manga SFX (`ドン!`, `カチッ`, `シュッ`, `ポン`, `ズザッ`, `ゴゴゴゴ`) are rendered on a single non-interactive `Canvas` inside `SakugaStageContainer` (`Views/Sakuga/SakugaStageOverlay.swift`) with `.allowsHitTesting(false)` and `TimelineView(.animation(paused: !engine.hasActiveEffects))`. Never embed `WKWebView`.
+- **View-Tree Isolation:** `SakugaStageContainer` must hold `SakugaFXEngine` inside a lazy `@StateObject` `EngineHolder` (with no `@Published` properties) and isolate `@ObservedObject` observation inside `SakugaCanvasLayer`, so `idle <-> active` transitions never re-evaluate child SwiftUI views.
+- **Spring `dt` Clamping:** `SakugaSpring.step(dt:)` and `sfx` springs must clamp `dt` to `min(dt, 1.0 / 20.0)` so macOS sleep/wake spikes never cause thousands of sub-step iterations.
+- **Sprite Caching:** `SakugaToggleSprites` (`43` frames) must be decoded and downsampled (`212×230`) off the main thread via `SakugaToggleSpriteCache.shared.ensureLoaded()`, with a crisp vector Sakuga fallback if frames are still loading or unavailable (never `fatalError`).
+- **Popover Clearance:** `MenuBarExtraView` must use `SakugaStageContainer(isPopover: true)` with generous inner padding so `NSPopover` bounds do not clip bursts or liquid toggle splashes.
 
-## 3. Native macOS Patterns, Keyboard Focus & Hit Targets
-- **Sidebar Navigation:** Use native `List(selection:)` with `.listStyle(.sidebar)`. Do not add custom `listRowBackground` or override selected foreground styles in ways that conflict with macOS's native selection highlight.
-- **Buttons & Focus Rings:** Never use `.buttonStyle(.plain)` on interactive buttons where it strips keyboard focus rings and pressed feedback.
-  - Primary CTAs: `.buttonStyle(.borderedProminent)` with `.tint(VGTokens.Colors.accentPrimary)` or `statusProtectedFill`.
-  - Secondary / Toolbar actions: `.buttonStyle(.bordered)` or `.buttonStyle(VGSurfaceButtonStyle())`.
-  - Icon-only buttons: `.buttonStyle(VGIconButtonStyle())` (enforces `VGComponentTokens.Button.minIconHitTarget` = `28pt`, hover state, and visible `@FocusState` ring).
-  - Compact inline pill toggles: `.buttonStyle(.borderless)` or focus-aware styles.
+## 3. Sakuga Controls, Drama Tiers & Keyboard Focus
+- **Controls:** Use `SakugaButton`, `SakugaToggle`, `SakugaCompactToggle`, `SakugaCheckbox`, `SakugaTabs`, `SakugaProgress`, and `ToastView` (`Views/Sakuga/SakugaControls.swift` & `Views/Common/ToastView.swift`) instead of generic `.borderedProminent` buttons, `.toggleStyle(.switch)`, or segmented `Picker`s. Use `SakugaToggle` for the primary VPN power switch and `SakugaCompactToggle` for dense lists/settings.
+  - **Tier 1 (High Impact — burst + shards + puffs + `don`):** Main VPN power toggle/button, PF Kill-Switch / `Apply` rules, Diagnostics run, Update apply.
+  - **Tier 2 (Medium Impact — ticks/puff + `kachi`/`zuza`):** Server switching, tab switching (`SakugaTabs`), secondary toolbar actions, `ToastView` landing.
+  - **Tier 3 (Light Impact — squash/stretch only):** Dense checkboxes (`lightMode: true`), search/filter inputs, log scrolling.
+- **Keyboard Focus & Pointer Clicks:** Sakuga controls use `.buttonStyle(.plain)` with `.focusable()` + `@FocusState` to draw a visible `SakugaTheme.accent` focus ring for keyboard navigation (`Tab`), while clearing `isFocused = false` on mouse/pointer click so focus rings do not linger after pointer clicks.
 - **Interactive Rows:** Never rely solely on `.onTapGesture` for row actions; provide focusable `Button` controls and `.accessibilityAction(...)`.
 
-## 4. Accessibility & Reduced Motion
-- **Dynamic Type:** Use `VGTokens.Typography` semantic font styles (`pageTitle`, `sheetTitle`, `sectionTitle`, `cardTitle`, `body`, `bodyEmphasis`, `caption`, `captionEmphasis`, `badge`, `metricHero`, `monoBody`, `monoCaption`).
-- **Reduced Motion:** Read `@Environment(\.accessibilityReduceMotion)` and pass it to `VGTokens.Motion.snappy(reduceMotion:)`, `hover(reduceMotion:)`, and `toastTransition(reduceMotion:)`.
-- **VoiceOver:** Every icon-only button must have an explicit, context-rich `.accessibilityLabel(...)`. Purely decorative icons/dots must have `.accessibilityHidden(true)`.
-- **No Emoji as Structural Icons:** Use SF Symbols or typographic codes (e.g., `RU`, `DE`) instead of country/UI emojis.
+## 4. Accessibility, Reduced Motion & Quiet Mode
+- **Reduced Motion & Quiet Mode:** Both `@Environment(\.accessibilityReduceMotion)` and `@AppStorage("sakugaQuietMode")` ("Тихий режим" in the sidebar) must disable all particles and manga lettering while preserving state changes, Paper & Ink styling, and gentle transitions.
+- **WCAG AA Contrast:** Maintain **≥ 4.5:1** contrast for normal text and **≥ 3:1** for icons/UI boundaries in both Light and Dark appearances. Use `VGTokens.Colors.statusProtectedFill` for white text on green CTAs.
+- **VoiceOver & Dynamic Type:** Use `VGTokens.Typography` semantic font styles. Every icon-only button must have an explicit `.accessibilityLabel(...)`; purely decorative icons/dots must have `.accessibilityHidden(true)`. Use SF Symbols or typographic codes instead of emojis.
 
-## 5. Unified States, Minimal Visual Noise & `820pt` Responsiveness
-- **Loading / Empty / Error:** Always use `VGLoadingStateView`, `VGEmptyStateView`, and `VGErrorBanner` from `DesignSystem.swift` instead of ad-hoc spinners or inline error boxes.
-- **Minimalism:** Group dense lists inside a single `VGCard(padding: 0)` with subtle `Divider()`s and `vgHoverRow(cornerRadius: 0)` instead of wrapping every row in a bordered box. Consolidate protocol/tag metadata into clean typographic lines rather than clusters of neutral pill badges.
-- **Minimum Window Width (`820pt`):** Horizontal toolbars, filter bars, and toggle grids must use `ViewThatFits(in: .horizontal)` or `LazyVGrid(columns: [GridItem(.adaptive(minimum: ...))])` so labels never clip or truncate at `820pt`.
+## 5. Unified States & `820pt` Responsiveness
+- **Loading / Empty / Error:** Use `VGLoadingStateView`, `VGEmptyStateView`, `VGErrorBanner`, and `SakugaProgress` instead of ad-hoc spinners or inline error boxes.
+- **Minimum Window Width (`820pt`):** Horizontal toolbars, filter bars, and toggle grids must use `ViewThatFits(in: .horizontal)` or `LazyVGrid` so labels and hard shadows never clip at `820pt`.
 - **Overlay Clearance:** Floating `ToastView` overlays must remain offset above `VGUnsavedChangesBar` whenever `vm.hasUnappliedChanges` is `true`.

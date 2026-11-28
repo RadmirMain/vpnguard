@@ -27,6 +27,7 @@ public struct MainContainerView: View {
     @ObservedObject var vm: VPNGuardViewModel
     @ObservedObject private var releaseUpdater = GitHubReleaseUpdater.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
     @State private var selectedSection: NavigationSection = .dashboard
     @State private var showingUpdateSheet: Bool = false
 
@@ -35,7 +36,8 @@ public struct MainContainerView: View {
     }
 
     public var body: some View {
-        NavigationSplitView {
+        SakugaStageContainer(isPopover: false) {
+            NavigationSplitView {
             VStack(spacing: 0) {
                 // Brand Header
                 HStack(spacing: VGTokens.Spacing.inlineGap) {
@@ -103,14 +105,21 @@ public struct MainContainerView: View {
                         Spacer()
                     }
 
-                    Toggle("Запуск при входе", isOn: Binding(
-                        get: { vm.launchAtLogin },
-                        set: { vm.setLaunchAtLogin($0) }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .font(VGTokens.Typography.caption)
-                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                    SakugaCheckbox(
+                        isChecked: Binding(
+                            get: { vm.launchAtLogin },
+                            set: { vm.setLaunchAtLogin($0) }
+                        ),
+                        label: "Запуск при входе",
+                        lightMode: true
+                    )
+
+                    SakugaCheckbox(
+                        isChecked: $quietMode,
+                        label: "Тихий режим",
+                        lightMode: true
+                    )
+                    .help("Отключить частицы и манга-надписи, оставив бумажный стиль и мягкие пружины")
 
                     let hasUpdate = releaseUpdater.isUpdateAvailable || releaseUpdater.backendSyncNeeded || (vm.updateCheckResult?.updateAvailable == true)
                     Button {
@@ -139,7 +148,8 @@ public struct MainContainerView: View {
                 .padding(VGPrimitives.Space.s14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationSplitViewColumnWidth(min: 196, ideal: 212, max: 248)
+            .background(SakugaTheme.background)
+            .navigationSplitViewColumnWidth(min: 204, ideal: 220, max: 256)
         } detail: {
             ZStack(alignment: .bottom) {
                 Group {
@@ -192,6 +202,7 @@ public struct MainContainerView: View {
         .sheet(isPresented: $showingUpdateSheet) {
             AppUpdateSheetView(vm: vm)
         }
+        }
     }
 }
 
@@ -227,33 +238,32 @@ private struct AppUpdateSheetView: View {
             // Body
             VStack(alignment: .leading, spacing: 14) {
                 if releaseUpdater.backendSyncNeeded {
-                    VGCard(padding: 14, accentBorder: VGTheme.statusWarning.opacity(0.4)) {
+                    VGCard(padding: 14, accentBorder: VGTokens.Colors.statusWarning.opacity(0.6)) {
                         HStack(spacing: 12) {
                             Image(systemName: "wrench.and.screwdriver.fill")
-                                .foregroundStyle(VGTheme.statusWarning)
+                                .foregroundStyle(VGTokens.Colors.statusWarning)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Требуется обновление системного бэкенда")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(VGTokens.Typography.captionStrong)
+                                    .foregroundStyle(VGTokens.Colors.textPrimary)
                                 Text("Версия приложения обновилась — синхронизируйте PF/CLI/демоны через Touch ID")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .font(VGTokens.Typography.caption)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
                             }
                             Spacer()
-                            Button {
+                            SakugaButton(
+                                "Обновить (Touch ID)",
+                                variant: .primary,
+                                impact: .high,
+                                compact: true,
+                                isLoading: releaseUpdater.isSyncingBackend
+                            ) {
                                 Task {
                                     let ok = await releaseUpdater.installBundledBackendWithTouchID()
                                     vm.showToast(ok ? "Системные компоненты обновлены" : "Не удалось обновить бэкенд", isError: !ok)
                                 }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if releaseUpdater.isSyncingBackend {
-                                        ProgressView().controlSize(.small)
-                                    }
-                                    Text("Обновить (Touch ID)")
-                                }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
                             .disabled(releaseUpdater.isSyncingBackend)
                         }
                     }
@@ -266,20 +276,22 @@ private struct AppUpdateSheetView: View {
                         DisclosureGroup(isExpanded: $showGitHubEmptyInfo) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Релизы на GitHub ещё не опубликованы.")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(VGTokens.Typography.captionEmphasis)
+                                    .foregroundStyle(VGTokens.Colors.textPrimary)
                                 Text("Создайте и отправьте тег (например, git tag v3.0.1 && git push --tags), чтобы активировать автообновление через GitHub Releases.")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .font(VGTokens.Typography.caption)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
                             }
                             .padding(.top, 6)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "shippingbox")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                    .font(VGTokens.Typography.caption)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                                    .accessibilityHidden(true)
                                 Text("GitHub Releases (релизы не опубликованы)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
+                                    .font(VGTokens.Typography.captionEmphasis)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
                             }
                         }
                     }
@@ -294,10 +306,12 @@ private struct AppUpdateSheetView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "hammer")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                    .font(VGTokens.Typography.caption)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                                    .accessibilityHidden(true)
                                 Text("Локальная пересборка из репозитория (для разработки)")
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(VGTokens.Typography.captionEmphasis)
+                                    .foregroundStyle(VGTokens.Colors.textPrimary)
                                 Spacer()
                                 if vm.updateCheckResult?.updateAvailable == true {
                                     VGStatusBadge("Есть изменения", tone: .warning)
@@ -310,13 +324,19 @@ private struct AppUpdateSheetView: View {
                 if let output = vm.updateLogOutput, !output.isEmpty {
                     ScrollView {
                         Text(VGFormatters.stripANSI(output))
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(VGTokens.Typography.monoCaption)
+                            .foregroundStyle(VGTokens.Colors.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                             .padding(10)
                     }
                     .frame(height: 100)
-                    .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .sakugaSurface(
+                        cornerRadius: VGTokens.Radius.control,
+                        borderWidth: 1.5,
+                        shadowOffset: CGSize(width: 1.5, height: 2),
+                        backgroundColor: SakugaTheme.surface2
+                    )
                 }
             }
             .padding(VGTheme.sheetPadding)
@@ -325,7 +345,7 @@ private struct AppUpdateSheetView: View {
 
             // Footer
             HStack(spacing: 10) {
-                Button("Закрыть") {
+                SakugaButton("Закрыть", variant: .secondary, impact: .light, compact: true) {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -333,62 +353,53 @@ private struct AppUpdateSheetView: View {
 
                 Spacer()
 
-                Button {
+                SakugaButton(
+                    "Проверить",
+                    systemImage: "arrow.clockwise",
+                    variant: .secondary,
+                    impact: .medium,
+                    compact: true,
+                    isLoading: releaseUpdater.status == .checking || vm.isCheckingUpdates
+                ) {
                     Task {
                         await releaseUpdater.checkForRelease(silent: false)
                         if vm.hasLocalUpdateScript {
                             await vm.checkForUpdates()
                         }
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        if releaseUpdater.status == .checking || vm.isCheckingUpdates {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        Text("Проверить")
-                    }
                 }
-                .buttonStyle(.bordered)
                 .disabled(releaseUpdater.status == .checking || releaseUpdater.isInstalling || vm.isUpdatingApp)
 
                 if case .updateAvailable(let release) = releaseUpdater.status {
-                    Button {
+                    SakugaButton(
+                        releaseUpdater.isInstalling ? releaseUpdater.installStage.description : "Скачать и обновить до \(release.cleanVersion)",
+                        systemImage: "arrow.down.circle.fill",
+                        variant: .primary,
+                        impact: .high,
+                        compact: true,
+                        isLoading: releaseUpdater.isInstalling
+                    ) {
                         Task { await releaseUpdater.downloadAndInstall(release: release) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if releaseUpdater.isInstalling {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.down.circle.fill")
-                            }
-                            Text(releaseUpdater.isInstalling ? releaseUpdater.installStage.description : "Скачать и обновить до \(release.cleanVersion)")
-                        }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(releaseUpdater.isInstalling)
                 } else if vm.updateCheckResult?.updateAvailable == true {
-                    Button {
+                    SakugaButton(
+                        vm.isUpdatingApp ? "Обновление…" : "Установить локальное обновление",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        variant: .primary,
+                        impact: .high,
+                        compact: true,
+                        isLoading: vm.isUpdatingApp
+                    ) {
                         Task { await vm.triggerAppUpdate(forceApp: false, forceBackend: false) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if vm.isUpdatingApp {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                            }
-                            Text(vm.isUpdatingApp ? "Обновление…" : "Установить локальное обновление")
-                        }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(vm.isUpdatingApp)
                 }
             }
             .padding(VGTheme.sheetPadding)
         }
         .frame(width: 580)
-        .background(VGTheme.backgroundContent)
+        .background(SakugaTheme.background)
         .task {
             await releaseUpdater.checkForRelease(silent: false)
             if vm.hasLocalUpdateScript {
@@ -403,19 +414,21 @@ private struct AppUpdateSheetView: View {
         let fetchFailed = check?.fetchFailed == true
         return VGCard(
             padding: 14,
-            accentBorder: hasUpdates ? VGTheme.accentPrimary.opacity(0.35) : nil
+            accentBorder: hasUpdates ? VGTheme.accentPrimary.opacity(0.55) : nil
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Image(systemName: hasUpdates ? "arrow.triangle.2.circlepath.circle.fill" : (fetchFailed ? "exclamationmark.triangle.fill" : "checkmark.seal.fill"))
                         .foregroundStyle(hasUpdates ? VGTheme.accentPrimary : (fetchFailed ? VGTheme.statusWarning : VGTheme.statusProtected))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hasUpdates ? "Доступно локальное обновление" : (fetchFailed ? "Не удалось проверить origin (git fetch)" : "Локальная сборка актуальна"))
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(VGTokens.Typography.captionStrong)
+                            .foregroundStyle(VGTokens.Colors.textPrimary)
                         if let check {
                             Text("Ветка HEAD \(check.headCommit.isEmpty ? "—" : check.headCommit) • новых коммитов: \(check.remoteAheadCount)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .font(VGTokens.Typography.caption)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                         }
                     }
                     Spacer()
@@ -429,30 +442,34 @@ private struct AppUpdateSheetView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(vm.sourceRepoPath)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(VGTokens.Typography.monoCaption)
+                    .foregroundStyle(VGTokens.Colors.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
+                            .strokeBorder(SakugaTheme.ink.opacity(0.35), lineWidth: 1.2)
+                    )
 
-                Button("Выбрать…") {
+                SakugaButton("Выбрать…", variant: .secondary, impact: .light, compact: true) {
                     chooseRepoFolder()
                 }
-                .buttonStyle(.bordered)
                 .disabled(vm.isUpdatingApp)
 
-                Button {
+                SakugaButton(
+                    "Обновить",
+                    systemImage: "arrow.clockwise",
+                    variant: .secondary,
+                    impact: .light,
+                    compact: true,
+                    isLoading: vm.isCheckingUpdates
+                ) {
                     Task { await vm.checkForUpdates() }
-                } label: {
-                    if vm.isCheckingUpdates {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                    }
                 }
-                .buttonStyle(.bordered)
                 .disabled(vm.isCheckingUpdates || vm.isUpdatingApp)
             }
             .padding(.top, 4)
@@ -476,23 +493,22 @@ private struct AppUpdateSheetView: View {
             }
 
             HStack(spacing: 8) {
-                Button {
+                SakugaButton(
+                    "Переустановить демоны (Touch ID)",
+                    systemImage: "wrench.and.screwdriver",
+                    variant: .secondary,
+                    impact: .medium,
+                    compact: true
+                ) {
                     Task { await vm.triggerAppUpdate(forceApp: false, forceBackend: true) }
-                } label: {
-                    Label("Переустановить демоны (Touch ID)", systemImage: "wrench.and.screwdriver")
-                        .font(.system(size: 11, weight: .medium))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .disabled(vm.isUpdatingApp)
 
                 Spacer()
 
-                Button("Пересобрать локально") {
+                SakugaButton("Пересобрать локально", variant: .secondary, impact: .medium, compact: true) {
                     Task { await vm.triggerAppUpdate(forceApp: true, forceBackend: false) }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .disabled(vm.isUpdatingApp)
             }
         }
@@ -501,7 +517,7 @@ private struct AppUpdateSheetView: View {
     private var gitHubReleaseCard: some View {
         VGCard(
             padding: 14,
-            accentBorder: releaseUpdater.isUpdateAvailable ? VGTheme.accentPrimary.opacity(0.35) : nil
+            accentBorder: releaseUpdater.isUpdateAvailable ? VGTheme.accentPrimary.opacity(0.55) : nil
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
@@ -509,44 +525,51 @@ private struct AppUpdateSheetView: View {
                     case .idle, .checking:
                         ProgressView().controlSize(.small)
                         Text("Проверка релизов на GitHub…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.captionEmphasis)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                     case .upToDate(let current, let latest):
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundStyle(VGTheme.statusProtected)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Установлена актуальная версия (\(current))")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(VGTokens.Typography.captionStrong)
+                                .foregroundStyle(VGTokens.Colors.textPrimary)
                             Text("Последний релиз на GitHub: v\(latest)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .font(VGTokens.Typography.caption)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                         }
                     case .updateAvailable(let release):
                         Image(systemName: "arrow.down.app.fill")
                             .foregroundStyle(VGTheme.accentPrimary)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Доступен новый релиз VPNGuard v\(release.cleanVersion)")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(VGTokens.Typography.captionStrong)
+                                .foregroundStyle(VGTokens.Colors.textPrimary)
                             Text("Готовая сборка с проверкой SHA-256 и автоперезапуском")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .font(VGTokens.Typography.caption)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                         }
                     case .noReleasesYet:
                         Image(systemName: "shippingbox")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Релизы на GitHub ещё не опубликованы")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(VGTokens.Typography.captionStrong)
+                                .foregroundStyle(VGTokens.Colors.textPrimary)
                             Text("Создайте и отправьте тег (например, git tag v3.0.1 && git push --tags)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .font(VGTokens.Typography.caption)
+                                .foregroundStyle(VGTokens.Colors.textSecondary)
                         }
                     case .error(let msg):
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(VGTheme.statusWarning)
+                            .accessibilityHidden(true)
                         Text(msg)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .font(VGTokens.Typography.captionEmphasis)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                     }
                     Spacer()
                 }
@@ -556,14 +579,15 @@ private struct AppUpdateSheetView: View {
                         if case .failed = releaseUpdater.installStage {
                             Image(systemName: "xmark.octagon.fill")
                                 .foregroundStyle(VGTheme.statusDanger)
+                                .accessibilityHidden(true)
                         } else {
                             ProgressView().controlSize(.small)
                         }
                         Text(releaseUpdater.installStage.description)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(VGTokens.Typography.captionEmphasis)
                             .foregroundStyle({
                                 if case .failed = releaseUpdater.installStage { return VGTheme.statusDanger }
-                                return Color.primary
+                                return VGTokens.Colors.textPrimary
                             }())
                     }
                 }
