@@ -254,13 +254,15 @@ class TestLogsAndRouting(unittest.TestCase):
              mock.patch.object(vpnguard, "get_utun_status", return_value={"active": False, "interface": None}), \
              mock.patch.object(vpnguard, "get_netwatch_process_status", return_value={"running": False, "pid": None}), \
              mock.patch.object(vpnguard, "read_desired_state", return_value="on"), \
+             mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=[]), \
              mock.patch("os.geteuid", return_value=501), \
              mock.patch("os.getgroups", return_value=[20, 12, 888]):
             with contextlib.redirect_stdout(buf):
                 rc = vpnguard.cmd_test(argparse.Namespace(json=True))
         self.assertEqual(rc, 1)
         report = json.loads(buf.getvalue())
-        self.assertEqual(report["total"], 14)
+        self.assertEqual(report["total"], 15)
         self.assertGreater(report["unknownCount"], 0)
         self.assertGreater(report["degradedCount"], 0)
         self.assertGreater(report["failedCount"], 0)
@@ -316,6 +318,54 @@ class TestLogsAndRouting(unittest.TestCase):
         self.assertEqual(cli_json["policyMode"], "static")
         self.assertIn("normalSession", cli_json["pfLayers"])
         self.assertIn("sandboxSession", cli_json["pfLayers"])
+
+    def test_conflicting_vpn_tunnels_and_foreign_proxy_guards(self):
+        netstat_out = (
+            "Destination        Gateway            Flags               Netif Expire\n"
+            "default            192.168.1.1        UGScg                 en0\n"
+            "0/1                172.19.0.2         UGSc               utun99\n"
+            "128.0/1            10.8.0.1           UGSc                utun4\n"
+            "fe80::/64          link#1             UC                  utun0\n"
+        )
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=netstat_out)):
+            conflicts = vpnguard.detect_conflicting_vpn_tunnels()
+        self.assertEqual(conflicts, ["utun4"])
+
+        scutil_own = (
+            "<dictionary> {\n"
+            "  HTTPEnable : 1\n"
+            "  HTTPProxy : 127.0.0.1\n"
+            "  HTTPPort : 18089\n"
+            "  SOCKSEnable : 1\n"
+            "  SOCKSProxy : 127.0.0.1\n"
+            "  SOCKSPort : 18088\n"
+            "}\n"
+        )
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=scutil_own)):
+            self.assertEqual(vpnguard.detect_foreign_system_proxies(), [])
+
+        scutil_happ = (
+            "<dictionary> {\n"
+            "  HTTPEnable : 1\n"
+            "  HTTPProxy : 127.0.0.1\n"
+            "  HTTPPort : 10809\n"
+            "  SOCKSEnable : 1\n"
+            "  SOCKSProxy : 127.0.0.1\n"
+            "  SOCKSPort : 10808\n"
+            "}\n"
+        )
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=scutil_happ)):
+            self.assertEqual(
+                vpnguard.detect_foreign_system_proxies(),
+                ["HTTP 127.0.0.1:10809", "SOCKS 127.0.0.1:10808"],
+            )
+
+        with mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=["utun4"]), \
+             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=[]), \
+             mock.patch.object(vpnguard, "write_desired_state") as wd_mock:
+            rc = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=False))
+        self.assertEqual(rc, 1)
+        wd_mock.assert_not_called()
 
 
 if __name__ == "__main__":

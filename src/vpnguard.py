@@ -934,6 +934,64 @@ def get_utun_status() -> Dict[str, Any]:
     return info
 
 
+def detect_conflicting_vpn_tunnels() -> List[str]:
+    """
+    Detect active third-party VPN tunnel interfaces (utun*/ppp*/ipsec* excluding utun99)
+    that hold IPv4 default or split-default routes (default, 0/1, 128.0/1, etc.).
+    """
+    conflicts: set = set()
+    catch_all_dests = {"default", "0.0.0.0/1", "0/1", "128.0.0.0/1", "128.0/1", "128/1"}
+    try:
+        res = subprocess.run(["netstat", "-rn", "-f", "inet"], capture_output=True, text=True, timeout=5)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                dest = parts[0].strip()
+                netif = parts[-1].strip()
+                if dest in catch_all_dests and netif != "utun99":
+                    if netif.startswith(("utun", "ppp", "ipsec")):
+                        conflicts.add(netif)
+    except Exception:
+        pass
+    return sorted(conflicts)
+
+
+def detect_foreign_system_proxies() -> List[str]:
+    """
+    Detect active macOS system proxy settings (via scutil --proxy) that are not VPNGuard
+    loopback listeners (127.0.0.1:18088 / 18089), e.g. leftover Happ/Clash/Nekoray proxies.
+    """
+    findings: List[str] = []
+    try:
+        res = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            return findings
+        kv: Dict[str, str] = {}
+        for line in res.stdout.splitlines():
+            if ":" in line:
+                k, _, v = line.partition(":")
+                kv[k.strip()] = v.strip()
+
+        def _check_proto(label: str, en_key: str, host_key: str, port_key: str, own_port: str) -> None:
+            if kv.get(en_key) == "1":
+                h = kv.get(host_key, "")
+                p = kv.get(port_key, "")
+                if not (h in ("127.0.0.1", "localhost") and p == own_port):
+                    findings.append(f"{label} {h}:{p}".strip())
+
+        _check_proto("HTTP", "HTTPEnable", "HTTPProxy", "HTTPPort", "18089")
+        _check_proto("HTTPS", "HTTPSEnable", "HTTPSProxy", "HTTPSPort", "18089")
+        _check_proto("SOCKS", "SOCKSEnable", "SOCKSProxy", "SOCKSPort", "18088")
+        if kv.get("ProxyAutoConfigEnable") == "1":
+            pac_url = kv.get("ProxyAutoConfigURLString", "")
+            findings.append(f"PAC {pac_url}".strip())
+    except Exception:
+        pass
+    return findings
+
+
 def _extract_xray_endpoint(data: Dict[str, Any]) -> Tuple[str, int]:
     """Extract upstream address and port from an Xray JSON config."""
     for out in data.get("outbounds", []):
@@ -1436,6 +1494,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "user": sb_proc["user"]
             },
             "utunInterface": utun_info["interface"] if utun_info["active"] else None,
+            "conflictingTunnels": detect_conflicting_vpn_tunnels(),
+            "foreignSystemProxies": detect_foreign_system_proxies(),
             "exitIp": exit_ip,
             "exitLocation": exit_loc,
             "relayIp": relay_ip,
@@ -1848,6 +1908,26 @@ def cmd_on(args: argparse.Namespace) -> int:
 
 
 def _cmd_on_locked(args: argparse.Namespace) -> int:
+    # Guard against active third-party VPN tunnels (e.g. Happ, WireGuard) competing for default route
+    if not getattr(args, "force", False):
+        conflicts = detect_conflicting_vpn_tunnels()
+        if conflicts:
+            joined = ", ".join(conflicts)
+            print(
+                f"{C_RED}[!] Detected active third-party VPN tunnel ({joined}). "
+                f"Disconnect Happ or other VPN clients before enabling VPNGuard (or pass --force).{C_RESET}",
+                file=sys.stderr,
+            )
+            return 1
+
+    foreign_proxies = detect_foreign_system_proxies()
+    if foreign_proxies:
+        print(
+            f"{C_YELLOW}[!] Warning: Active macOS system proxy detected ({', '.join(foreign_proxies)}). "
+            f"Proxy-aware apps may bypass utun99 or time out if that proxy stops.{C_RESET}",
+            file=sys.stderr,
+        )
+
     # Cancel any pending Wi-Fi pause timer & watcher when enabling protection manually
     _clear_pause_state(kill_watcher=True)
 
@@ -4519,6 +4599,28 @@ def cmd_test(args: argparse.Namespace) -> int:
                 "FAILED! Current user session still holds GID 888 — log out or reboot to isolate browser profile"
             ))
 
+    # Test 15: Conflicting VPN Tunnels & Foreign System Proxy
+    conflicts = detect_conflicting_vpn_tunnels()
+    foreign_proxies = detect_foreign_system_proxies()
+    if conflicts:
+        results.append((
+            "15. Conflicting VPN Tunnels & System Proxy",
+            "fail",
+            f"CONFLICT! Active third-party VPN tunnel(s) detected: {', '.join(conflicts)} (disconnect Happ/other VPN)"
+        ))
+    elif foreign_proxies:
+        results.append((
+            "15. Conflicting VPN Tunnels & System Proxy",
+            "degraded",
+            f"Foreign macOS system proxy active: {', '.join(foreign_proxies)}"
+        ))
+    else:
+        results.append((
+            "15. Conflicting VPN Tunnels & System Proxy",
+            "pass",
+            "Clean (no competing utun/ppp/ipsec default routes or foreign system proxies)"
+        ))
+
     all_passed = all(r[1] == "pass" for r in results)
     passed_count = sum(1 for r in results if r[1] == "pass")
     degraded_count = sum(1 for r in results if r[1] == "degraded")
@@ -4715,6 +4817,7 @@ def main() -> int:
 
     # on
     p_on = subparsers.add_parser("on", help="Enable VPNGuard system protection (xray + sing-box + PF killswitch)")
+    p_on.add_argument("--force", action="store_true", help="Enable protection even if a conflicting VPN tunnel is detected")
     p_on.set_defaults(func=cmd_on)
 
     # off
