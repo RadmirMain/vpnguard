@@ -57,12 +57,42 @@ class TestSingboxConfig(unittest.TestCase):
         self.assertTrue(cfg["route"].get("find_process"), "route.find_process must be True for metadata.processPath")
         self.assertEqual(cfg["route"].get("final"), "xray-upstream")
 
-        # Verify encrypted DoT 77.88.8.8 for direct RU DNS (no detour)
+        # Verify encrypted DoH 77.88.8.8:443 for direct RU DNS (no detour, no bootstrap dependency)
         dns_direct = next((s for s in cfg["dns"]["servers"] if s.get("tag") == "dns-direct"), None)
         self.assertIsNotNone(dns_direct)
-        self.assertEqual(dns_direct.get("type"), "tls")
+        self.assertEqual(dns_direct.get("type"), "https")
         self.assertEqual(dns_direct.get("server"), "77.88.8.8")
+        self.assertEqual(dns_direct.get("server_port"), 443)
+        self.assertEqual(dns_direct.get("path"), "/dns-query")
+        self.assertEqual((dns_direct.get("tls") or {}).get("server_name"), "common.dot.dns.yandex.net")
         self.assertNotIn("detour", dns_direct)
+
+    def test_ru_direct_domains_include_non_ru_cdn_and_media(self):
+        """Verify expanded RU_DIRECT_DOMAINS route non-.ru Russian CDNs/services directly without duplicates."""
+        expected = [
+            "yandex.net", "yastatic.net", "yandex.com",
+            "userapi.com", "vkuservideo.net", "vkuserlive.net",
+            "vk-cdn.net", "vk-portal.net", "mycdn.me", "mradx.net",
+            "ozonusercontent.com", "wbstatic.net", "avito.st",
+            "okko.tv", "lmru.tech", "2gis.com"
+        ]
+        for dom in expected:
+            self.assertIn(dom, vpnguard.RU_DIRECT_DOMAINS)
+        self.assertEqual(len(vpnguard.RU_DIRECT_DOMAINS), len(set(vpnguard.RU_DIRECT_DOMAINS)))
+
+        cfg = vpnguard.build_singbox_config(vpnguard.DEFAULT_RULES, relay_ip="203.0.113.10")
+        direct_route_domains = {
+            d
+            for r in cfg["route"]["rules"]
+            if r.get("outbound") == "direct"
+            for d in r.get("domain_suffix", [])
+        }
+        for dom in expected:
+            self.assertIn(dom, direct_route_domains)
+
+        res = vpnguard.explain_routing_target("https://yastatic.net/s3/home/app.js", rules=vpnguard.DEFAULT_RULES)
+        self.assertEqual(res["resolvedAction"], "direct")
+        self.assertEqual(res["resolvedOutbound"], "direct")
 
     def test_custom_ru_proxy_priority_and_app_regex(self):
         """Verify user .ru proxy domains precede ruDirect in DNS rules and apps emit process_path_regex."""

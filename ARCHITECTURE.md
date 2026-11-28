@@ -33,7 +33,7 @@
 │ ЗОНА 3: Headless sing-box TUN Daemon (GID 890: vpnguard-tun, root)     │
 │ • Интерфейс: utun99 (172.19.0.1/30, стек gVisor, auto_route: true)     │
 │ • Hijack-DNS: перехват DNS -> DoH 1.1.1.1 (detour: xray-upstream)      │
-│ • Прямой РФ-DNS: DoT (type: tls, server: 77.88.8.8, без detour)        │
+│ • Прямой РФ-DNS: DoH (type: https, server: 77.88.8.8:443, без detour)  │
 │ • Split-Tunneling: rules.json (process_path_regex и process_path)      │
 │ • Встроенный Clash API: 127.0.0.1:9090 (secret из api_secret 0640)     │
 │ • Отслеживание процессов: route.find_process: true                     │
@@ -133,7 +133,7 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 
 ### 4.1. Конфигурация DNS
 - `dns-remote`: `type: "https"`, `server: "1.1.1.1"`, `path: "/dns-query"`, `detour: "xray-upstream"`.
-- `dns-direct`: `type: "tls"`, `server: "77.88.8.8"` (**без `detour`** — в `sing-box 1.14+` `"detour": "direct"` вызывает `FATAL`).
+- `dns-direct`: `type: "https"`, `server: "77.88.8.8"`, `server_port: 443`, `path: "/dns-query"`, `tls.server_name: "common.dot.dns.yandex.net"` (**без `detour`** — в `sing-box 1.14+` `"detour": "direct"` вызывает `FATAL`; IP задан явно во избежание циклического резолва и блокировки порта 853).
 - Пользовательские правила доменов (`dns.rules` и `route.rules`) сортируются по убыванию специфичности (числу меток домена) с группировкой только смежных однотипных правил (`example.com -> proxy` не перебивает `local.example.com -> direct`), а пользовательские `.ru` прокси-домены идут строго перед `ruDirect`.
 - `sync_system_dns()` синхронизирует только активные `en*`-сервисы (`_get_active_en_interfaces()`), а `restore_system_dns()` проходит по всем сервисам из `dns_backup.json` и списку аппаратных сервисов; `flush_dns_cache()` вызывается только при фактическом изменении DNS.
 
@@ -224,14 +224,15 @@ app/VPNGuardApp/
 │           ├── Apps/ (AppPickerSheet.swift, AppsManagementView.swift — стабильный Binding по id + AppIconCache)
 │           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache, VGFormatters], ToastView.swift)
 │           ├── Dashboard/DashboardView.swift
-│           ├── Diagnostics/DiagnosticsView.swift # 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
+│           ├── Diagnostics/DiagnosticsView.swift # 14-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
 │           ├── MenuBar/MenuBarExtraView.swift    # Captive Portal (TimelineView), Tunnel Health, Browser Launcher
+│           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
-│           ├── Traffic/TrafficMonitorView.swift  # Кешированная группировка, Live Runtime Inspector (keyboard/VoiceOver), 1-click rules
+│           ├── Traffic/TrafficMonitorView.swift  # Кешированная группировка, ViewThatFits, Live Runtime Inspector (keyboard/VoiceOver), 1-click rules
 │           ├── Websites/WebsitesManagementView.swift # Стабильный Binding по id + адаптивный LazyVGrid пресетов
-│           └── MainContainerView.swift           # Нативный List(selection:) Sidebar + AppUpdateSheetView + ReduceMotion
+│           └── MainContainerView.swift           # Нативный List(selection:) Sidebar + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
 └── Tests/VPNGuardAppTests/
-    └── VPNGuardAppTests.swift                # 16 unit-тестов (AuditStatus, Explain chain, tunnelRecovering, Ed25519)
+    └── VPNGuardAppTests.swift                # 18 unit-тестов (AuditStatus, Explain chain, tunnelRecovering, SakugaSpring, Ed25519)
 ```
 
 ---

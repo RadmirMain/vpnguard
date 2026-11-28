@@ -144,8 +144,12 @@ DEFAULT_RULES: Dict[str, Any] = {
 
 RU_DIRECT_DOMAINS: List[str] = [
     ".ru", ".рф", ".xn--p1ai", ".su", "2gis.com", "yandex.ru", "ya.ru",
-    "vk.com", "gosuslugi.ru", "tbank.ru", "sber.ru", "sberbank.ru",
-    "ozon.ru", "wildberries.ru", "kinopoisk.ru", "avito.ru"
+    "yandex.net", "yastatic.net", "yandex.com",
+    "vk.com", "userapi.com", "vkuservideo.net", "vkuserlive.net",
+    "vk-cdn.net", "vk-portal.net", "mycdn.me", "mradx.net",
+    "gosuslugi.ru", "tbank.ru", "sber.ru", "sberbank.ru",
+    "ozon.ru", "ozonusercontent.com", "wildberries.ru", "wbstatic.net",
+    "kinopoisk.ru", "avito.ru", "avito.st", "okko.tv", "lmru.tech"
 ]
 
 AI_PROXY_DOMAINS: List[str] = [
@@ -1269,8 +1273,14 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
                 },
                 {
                     "tag": "dns-direct",
-                    "type": "tls",
-                    "server": "77.88.8.8"
+                    "type": "https",
+                    "server": "77.88.8.8",
+                    "server_port": 443,
+                    "path": "/dns-query",
+                    "tls": {
+                        "enabled": True,
+                        "server_name": "common.dot.dns.yandex.net"
+                    }
                 }
             ],
             "rules": dns_rules,
@@ -2967,18 +2977,36 @@ def parse_xray_server_json(data: Dict[str, Any], default_name: str = "Imported P
         # User passed a single outbound dictionary
         outbounds = [data]
 
-    proxy_outbound = None
+    routing_cfg = data.get("routing")
+    if isinstance(routing_cfg, dict):
+        balancers = routing_cfg.get("balancers")
+        if isinstance(balancers, list) and len(balancers) > 0:
+            raise ValueError("Multi-outbound routing balancers are not supported; please import a single-server profile")
+
+    proxy_outbounds = []
     for out in outbounds:
+        if not isinstance(out, dict):
+            continue
         proto = out.get("protocol", "").lower()
         tag = out.get("tag", "").lower()
         if proto in ["freedom", "direct"] or tag == "direct":
             continue
         if proto in ["vless", "vmess", "trojan", "shadowsocks"]:
-            proxy_outbound = copy.deepcopy(out)
-            break
+            proxy_outbounds.append(copy.deepcopy(out))
 
-    if not proxy_outbound:
+    if not proxy_outbounds:
         raise ValueError("Could not find a valid proxy outbound (vless/vmess/trojan/shadowsocks)")
+    if len(proxy_outbounds) > 1:
+        raise ValueError("Multiple proxy outbounds detected; VPNGuard supports only a single upstream proxy outbound per profile")
+
+    proxy_outbound = proxy_outbounds[0]
+    proxy_outbound.pop("sendThrough", None)
+
+    stream_check = proxy_outbound.get("streamSettings")
+    if isinstance(stream_check, dict):
+        sockopt = stream_check.get("sockopt")
+        if isinstance(sockopt, dict) and sockopt.get("dialerProxy"):
+            raise ValueError("Chained proxy via streamSettings.sockopt.dialerProxy is not supported")
 
     settings = proxy_outbound.get("settings", {})
     vnext = settings.get("vnext", [])

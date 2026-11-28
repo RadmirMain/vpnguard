@@ -31,7 +31,7 @@
 │ ЗОНА 3: Headless sing-box TUN Daemon (GID 890: vpnguard-tun, root)     │
 │ • Интерфейс: utun99 (172.19.0.1/30, стек gVisor, auto_route)           │
 │ • Hijack-DNS: DNS -> DoH 1.1.1.1 (через xray-upstream)                 │
-│ • Прямой РФ-DNS: DoT (tls://77.88.8.8:853)                             │
+│ • Прямой РФ-DNS: DoH (https://77.88.8.8:443/dns-query)                 │
 │ • Split-Tunneling: rules.json (process_path_regex и process_path)      │
 │ • Clash API: 127.0.0.1:9090 (секрет api_secret, 0640 root:admin)       │
 └──────────────────┬─────────────────────────────────┬───────────────────┘
@@ -170,7 +170,7 @@ python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/t
 # Полный набор Python-тестов на настроенном хосте (49 тестов, включая test_launcher.py и test_proxy.py)
 python3 -m unittest discover -s tests -v
 
-# 2. Swift unit-тесты (16 тестов) и Release-сборка (VPNGuardApp + vpnguard-netwatch)
+# 2. Swift unit-тесты (18 тестов) и Release-сборка (VPNGuardApp + vpnguard-netwatch)
 swift test --package-path app/VPNGuardApp
 swift build --package-path app/VPNGuardApp -c release --arch arm64
 

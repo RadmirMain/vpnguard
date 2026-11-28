@@ -368,6 +368,45 @@ class TestVlessParser(unittest.TestCase):
         self.assertEqual(vpnguard.resolve_host_ipv4("nonexistent.invalid"), [])
         self.assertEqual(vpnguard.resolve_host_ipv4(""), [])
 
+    def test_parse_xray_server_json_rejects_multi_outbound_balancers_dialer_and_strips_send_through(self):
+        """Verify parse_xray_server_json rejects multi-outbound/balancers/dialerProxy and strips sendThrough."""
+        base_outbound = {
+            "protocol": "vless",
+            "sendThrough": "192.0.2.5",
+            "settings": {
+                "vnext": [{
+                    "address": "203.0.113.10",
+                    "port": 443,
+                    "users": [{"id": "a3b98c76-2f1d-4e5a-8b9c-123456789abc", "encryption": "none"}]
+                }]
+            },
+            "streamSettings": {"network": "tcp", "security": "none"}
+        }
+
+        # 1. Single outbound with sendThrough -> stripped cleanly
+        profile = vpnguard.parse_xray_server_json({"outbounds": [base_outbound]}, default_name="Sanitized")
+        self.assertNotIn("sendThrough", profile["xrayConfig"]["outbounds"][0])
+
+        # 2. Multiple proxy outbounds -> rejected
+        with self.assertRaises(ValueError) as ctx_multi:
+            vpnguard.parse_xray_server_json({"outbounds": [base_outbound, dict(base_outbound, tag="backup")]})
+        self.assertIn("Multiple proxy outbounds", str(ctx_multi.exception))
+
+        # 3. Routing balancers -> rejected
+        with self.assertRaises(ValueError) as ctx_bal:
+            vpnguard.parse_xray_server_json({
+                "outbounds": [base_outbound],
+                "routing": {"balancers": [{"tag": "bal", "selector": ["proxy"]}]}
+            })
+        self.assertIn("balancers", str(ctx_bal.exception))
+
+        # 4. Chained dialerProxy -> rejected
+        chained = json.loads(json.dumps(base_outbound))
+        chained["streamSettings"]["sockopt"] = {"dialerProxy": "hop-1"}
+        with self.assertRaises(ValueError) as ctx_dialer:
+            vpnguard.parse_xray_server_json({"outbounds": [chained]})
+        self.assertIn("dialerProxy", str(ctx_dialer.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
