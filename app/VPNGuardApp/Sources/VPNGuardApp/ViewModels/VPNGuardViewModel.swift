@@ -576,10 +576,12 @@ public final class VPNGuardViewModel: ObservableObject {
                 NSApp.terminate(nil)
             } else if output.contains("VPNGUARD_UP_TO_DATE") {
                 isUpdatingApp = false
+                GitHubReleaseUpdater.shared.checkBundledBackendSync()
                 await checkForUpdates()
                 showToast("Актуальная версия уже установлена", isError: false)
             } else {
                 isUpdatingApp = false
+                GitHubReleaseUpdater.shared.checkBundledBackendSync()
                 await checkForUpdates()
                 await refreshStatus(fast: true)
                 showToast("Обновление завершено", isError: false)

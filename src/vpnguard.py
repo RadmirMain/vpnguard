@@ -155,7 +155,7 @@ RU_DIRECT_DOMAINS: List[str] = [
 AI_PROXY_DOMAINS: List[str] = [
     "anthropic.com", "claude.ai", "openai.com", "chatgpt.com",
     "oaistatic.com", "oaiusercontent.com", "cursor.sh", "cursor.com",
-    "github.com", "githubusercontent.com", "perplexity.ai",
+    "github.com", "githubusercontent.com", "googleapis.com", "perplexity.ai",
     "deepseek.com", "v0.dev", "groq.com", "cerebras.ai", "poe.com"
 ]
 
@@ -1285,7 +1285,8 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
             ],
             "rules": dns_rules,
             "final": "dns-remote",
-            "strategy": "ipv4_only"
+            "strategy": "ipv4_only",
+            "independent_cache": True
         },
         "inbounds": [
             {
