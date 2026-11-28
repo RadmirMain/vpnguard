@@ -155,7 +155,7 @@ RU_DIRECT_DOMAINS: List[str] = [
 AI_PROXY_DOMAINS: List[str] = [
     "anthropic.com", "claude.ai", "openai.com", "chatgpt.com",
     "oaistatic.com", "oaiusercontent.com", "cursor.sh", "cursor.com",
-    "github.com", "githubusercontent.com", "googleapis.com", "perplexity.ai",
+    "github.com", "githubusercontent.com", "perplexity.ai",
     "deepseek.com", "v0.dev", "groq.com", "cerebras.ai", "poe.com"
 ]
 
@@ -934,38 +934,47 @@ def get_utun_status() -> Dict[str, Any]:
     return info
 
 
-def detect_conflicting_vpn_tunnels() -> List[str]:
+def detect_conflicting_vpn_tunnels(timeout: float = 1.5) -> List[str]:
     """
     Detect active third-party VPN tunnel interfaces (utun*/ppp*/ipsec* excluding utun99)
-    that hold IPv4 default or split-default routes (default, 0/1, 128.0/1, etc.).
+    that hold IPv4/IPv6 default, split-default, or FakeIP (198.18.0.0/15) routes.
+    Ignores IFSCOPE ('I' flag) routes to avoid false positives on system macOS utun* interfaces.
     """
     conflicts: set = set()
-    catch_all_dests = {"default", "0.0.0.0/1", "0/1", "128.0.0.0/1", "128.0/1", "128/1"}
-    try:
-        res = subprocess.run(["netstat", "-rn", "-f", "inet"], capture_output=True, text=True, timeout=5)
-        if res.returncode == 0:
-            for line in res.stdout.splitlines():
-                parts = line.split()
-                if len(parts) < 4:
-                    continue
-                dest = parts[0].strip()
-                netif = parts[-1].strip()
-                if dest in catch_all_dests and netif != "utun99":
-                    if netif.startswith(("utun", "ppp", "ipsec")):
+    catch_all_v4 = {"default", "0.0.0.0/1", "0/1", "128.0.0.0/1", "128.0/1", "128/1"}
+    fakeip_v4 = {"198.18.0.0/15", "198.18/15", "198.18"}
+    catch_all_v6 = {"default", "::/1", "8000::/1"}
+
+    for family, targets in (("inet", catch_all_v4 | fakeip_v4), ("inet6", catch_all_v6)):
+        try:
+            res = subprocess.run(["netstat", "-rn", "-f", family], capture_output=True, text=True, timeout=timeout)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    parts = line.split()
+                    if len(parts) < 4:
+                        continue
+                    dest = parts[0].strip()
+                    flags = parts[2].strip()
+                    netif = parts[-1].strip()
+                    if "I" in flags:
+                        continue
+                    if netif == "utun99" or not netif.startswith(("utun", "ppp", "ipsec")):
+                        continue
+                    if dest in targets or (family == "inet" and dest.startswith("198.18.")):
                         conflicts.add(netif)
-    except Exception:
-        pass
+        except Exception:
+            pass
     return sorted(conflicts)
 
 
-def detect_foreign_system_proxies() -> List[str]:
+def detect_foreign_system_proxies(timeout: float = 1.5) -> List[str]:
     """
     Detect active macOS system proxy settings (via scutil --proxy) that are not VPNGuard
-    loopback listeners (127.0.0.1:18088 / 18089), e.g. leftover Happ/Clash/Nekoray proxies.
+    loopback listeners (127.0.0.1:18088 / 18089), including loopback-PAC URLs.
     """
     findings: List[str] = []
     try:
-        res = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=5)
+        res = subprocess.run(["scutil", "--proxy"], capture_output=True, text=True, timeout=timeout)
         if res.returncode != 0:
             return findings
         kv: Dict[str, str] = {}
@@ -986,10 +995,42 @@ def detect_foreign_system_proxies() -> List[str]:
         _check_proto("SOCKS", "SOCKSEnable", "SOCKSProxy", "SOCKSPort", "18088")
         if kv.get("ProxyAutoConfigEnable") == "1":
             pac_url = kv.get("ProxyAutoConfigURLString", "")
-            findings.append(f"PAC {pac_url}".strip())
+            try:
+                parsed = urllib.parse.urlparse(pac_url)
+                pac_host = (parsed.hostname or "").lower()
+                pac_port = str(parsed.port or "")
+                if pac_host in ("127.0.0.1", "localhost", "::1") and pac_port not in ("18088", "18089"):
+                    findings.append(f"PAC {pac_url}".strip())
+            except Exception:
+                pass
     except Exception:
         pass
     return findings
+
+
+def detect_foreign_dns_resolvers(timeout: float = 1.5) -> Tuple[List[str], List[str]]:
+    """
+    Inspect `scutil --dns` for residual/conflicting DNS resolvers:
+    - 198.18.* (FakeIP): hard conflict
+    - 127.0.0.1 / ::1 (local resolver): warning only (does not block)
+    """
+    conflicts: set = set()
+    warnings: set = set()
+    try:
+        res = subprocess.run(["scutil", "--dns"], capture_output=True, text=True, timeout=timeout)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                m = re.match(r"^\s*nameserver\[\d+\]\s*:\s*(\S+)", line)
+                if not m:
+                    continue
+                ip = m.group(1).strip()
+                if ip.startswith("198.18."):
+                    conflicts.add(ip)
+                elif ip in ("127.0.0.1", "::1"):
+                    warnings.add(ip)
+    except Exception:
+        pass
+    return sorted(conflicts), sorted(warnings)
 
 
 def _extract_xray_endpoint(data: Dict[str, Any]) -> Tuple[str, int]:
@@ -1343,8 +1384,7 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
             ],
             "rules": dns_rules,
             "final": "dns-remote",
-            "strategy": "ipv4_only",
-            "independent_cache": True
+            "strategy": "ipv4_only"
         },
         "inbounds": [
             {
@@ -1471,6 +1511,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         utun_active = bool(utun_info["active"])
         cores_alive = bool(sb_proc["running"] and xray_proc["running"])
 
+        dns_conflicts, dns_warnings = detect_foreign_dns_resolvers(timeout=1.5)
         status_data = {
             "isProtectionOn": is_on,
             "pf_active": pf_active,
@@ -1494,8 +1535,10 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "user": sb_proc["user"]
             },
             "utunInterface": utun_info["interface"] if utun_info["active"] else None,
-            "conflictingTunnels": detect_conflicting_vpn_tunnels(),
-            "foreignSystemProxies": detect_foreign_system_proxies(),
+            "conflictingTunnels": detect_conflicting_vpn_tunnels(timeout=1.5),
+            "foreignSystemProxies": detect_foreign_system_proxies(timeout=1.5),
+            "conflictingDns": dns_conflicts,
+            "dnsWarnings": dns_warnings,
             "exitIp": exit_ip,
             "exitLocation": exit_loc,
             "relayIp": relay_ip,
@@ -1908,23 +1951,29 @@ def cmd_on(args: argparse.Namespace) -> int:
 
 
 def _cmd_on_locked(args: argparse.Namespace) -> int:
-    # Guard against active third-party VPN tunnels (e.g. Happ, WireGuard) competing for default route
+    # Guard against active third-party VPN tunnels, FakeIP DNS, or foreign system proxies
+    dns_conflicts, dns_warnings = detect_foreign_dns_resolvers(timeout=1.5)
     if not getattr(args, "force", False):
-        conflicts = detect_conflicting_vpn_tunnels()
+        conflicts = detect_conflicting_vpn_tunnels(timeout=1.5)
+        foreign_proxies = detect_foreign_system_proxies(timeout=1.5)
+        reasons: List[str] = []
         if conflicts:
-            joined = ", ".join(conflicts)
+            reasons.append(f"VPN tunnel(s): {', '.join(conflicts)}")
+        if dns_conflicts:
+            reasons.append(f"FakeIP DNS: {', '.join(dns_conflicts)}")
+        if foreign_proxies:
+            reasons.append(f"system proxy: {', '.join(foreign_proxies)}")
+        if reasons:
             print(
-                f"{C_RED}[!] Detected active third-party VPN tunnel ({joined}). "
-                f"Disconnect Happ or other VPN clients before enabling VPNGuard (or pass --force).{C_RESET}",
+                f"{C_RED}[!] Conflict detected ({'; '.join(reasons)}). "
+                f"Disconnect Happ / other VPN or disable its system proxy before enabling VPNGuard (or pass --force).{C_RESET}",
                 file=sys.stderr,
             )
             return 1
 
-    foreign_proxies = detect_foreign_system_proxies()
-    if foreign_proxies:
+    if dns_warnings:
         print(
-            f"{C_YELLOW}[!] Warning: Active macOS system proxy detected ({', '.join(foreign_proxies)}). "
-            f"Proxy-aware apps may bypass utun99 or time out if that proxy stops.{C_RESET}",
+            f"{C_YELLOW}[!] Warning: Local DNS resolver active in scutil --dns ({', '.join(dns_warnings)}).{C_RESET}",
             file=sys.stderr,
         )
 
@@ -4599,26 +4648,34 @@ def cmd_test(args: argparse.Namespace) -> int:
                 "FAILED! Current user session still holds GID 888 — log out or reboot to isolate browser profile"
             ))
 
-    # Test 15: Conflicting VPN Tunnels & Foreign System Proxy
-    conflicts = detect_conflicting_vpn_tunnels()
-    foreign_proxies = detect_foreign_system_proxies()
-    if conflicts:
+    # Test 15: Conflicting VPN Tunnels, FakeIP DNS & Foreign System Proxy
+    conflicts = detect_conflicting_vpn_tunnels(timeout=1.5)
+    foreign_proxies = detect_foreign_system_proxies(timeout=1.5)
+    dns_conflicts, dns_warnings = detect_foreign_dns_resolvers(timeout=1.5)
+    if conflicts or dns_conflicts or foreign_proxies:
+        parts = []
+        if conflicts:
+            parts.append(f"VPN tunnel(s): {', '.join(conflicts)}")
+        if dns_conflicts:
+            parts.append(f"FakeIP DNS: {', '.join(dns_conflicts)}")
+        if foreign_proxies:
+            parts.append(f"system proxy: {', '.join(foreign_proxies)}")
         results.append((
             "15. Conflicting VPN Tunnels & System Proxy",
             "fail",
-            f"CONFLICT! Active third-party VPN tunnel(s) detected: {', '.join(conflicts)} (disconnect Happ/other VPN)"
+            f"CONFLICT! {'; '.join(parts)} (disconnect Happ/other VPN or disable system proxy)"
         ))
-    elif foreign_proxies:
+    elif dns_warnings:
         results.append((
             "15. Conflicting VPN Tunnels & System Proxy",
             "degraded",
-            f"Foreign macOS system proxy active: {', '.join(foreign_proxies)}"
+            f"Local DNS resolver warning in scutil --dns: {', '.join(dns_warnings)}"
         ))
     else:
         results.append((
             "15. Conflicting VPN Tunnels & System Proxy",
             "pass",
-            "Clean (no competing utun/ppp/ipsec default routes or foreign system proxies)"
+            "Clean (no competing utun/ppp/ipsec routes, FakeIP DNS, or foreign system proxies)"
         ))
 
     all_passed = all(r[1] == "pass" for r in results)

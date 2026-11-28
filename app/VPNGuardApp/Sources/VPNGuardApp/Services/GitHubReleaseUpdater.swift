@@ -89,6 +89,7 @@ public final class GitHubReleaseUpdater: ObservableObject {
     @Published public var backendSyncNeeded: Bool = false
     @Published public var isSyncingBackend: Bool = false
 
+    private var devRepoActive: Bool = false
     private let repoOwner = "RadmirMain"
     private let repoName = "vpnguard"
     private let lastCheckDefaultsKey = "vpnguard.lastGitHubReleaseCheck"
@@ -100,7 +101,20 @@ public final class GitHubReleaseUpdater: ObservableObject {
     nonisolated public static let embeddedPublicKeyBase64 = "9EF8EzgwRHn1V2Y2pEJZY5UTB02mGfwqKW8zadYuoGI="
 
     private init() {
+        if let savedRepo = UserDefaults.standard.string(forKey: "sourceRepoPath")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !savedRepo.isEmpty {
+            let script = (savedRepo as NSString).appendingPathComponent("update.sh")
+            devRepoActive = FileManager.default.fileExists(atPath: script)
+        }
         checkBundledBackendSync()
+    }
+
+    public func setDevRepoActive(_ active: Bool) {
+        if devRepoActive != active {
+            devRepoActive = active
+            checkBundledBackendSync()
+        }
     }
 
     public var currentVersion: String {
@@ -123,6 +137,10 @@ public final class GitHubReleaseUpdater: ObservableObject {
 
     // MARK: - Bundled Backend Skew Detection
     public func checkBundledBackendSync() {
+        if devRepoActive {
+            backendSyncNeeded = false
+            return
+        }
         guard let bundledHashUrl = Bundle.main.url(forResource: "backend.sha256", withExtension: nil, subdirectory: "backend"),
               let bundledHash = try? String(contentsOf: bundledHashUrl, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines),

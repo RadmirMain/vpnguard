@@ -320,16 +320,30 @@ class TestLogsAndRouting(unittest.TestCase):
         self.assertIn("sandboxSession", cli_json["pfLayers"])
 
     def test_conflicting_vpn_tunnels_and_foreign_proxy_guards(self):
-        netstat_out = (
+        netstat_v4 = (
             "Destination        Gateway            Flags               Netif Expire\n"
             "default            192.168.1.1        UGScg                 en0\n"
+            "default            link#15            UGScI               utun3\n"
             "0/1                172.19.0.2         UGSc               utun99\n"
             "128.0/1            10.8.0.1           UGSc                utun4\n"
-            "fe80::/64          link#1             UC                  utun0\n"
+            "198.18/15          198.18.0.1         UGSc                utun5\n"
+            "198.18.0.0/15      172.19.0.1         UGSc               utun99\n"
         )
-        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=netstat_out)):
+        netstat_v6 = (
+            "Destination        Gateway            Flags               Netif Expire\n"
+            "fe80::/64          link#1             UC                  utun0\n"
+            "::/1               fe80::1            UGScI               utun2\n"
+            "8000::/1           fe80::2            UGSc                utun6\n"
+        )
+
+        def fake_netstat(cmd, **kwargs):
+            if "-f" in cmd and "inet6" in cmd:
+                return mock.MagicMock(returncode=0, stdout=netstat_v6)
+            return mock.MagicMock(returncode=0, stdout=netstat_v4)
+
+        with mock.patch("subprocess.run", side_effect=fake_netstat):
             conflicts = vpnguard.detect_conflicting_vpn_tunnels()
-        self.assertEqual(conflicts, ["utun4"])
+        self.assertEqual(conflicts, ["utun4", "utun5", "utun6"])
 
         scutil_own = (
             "<dictionary> {\n"
@@ -339,6 +353,8 @@ class TestLogsAndRouting(unittest.TestCase):
             "  SOCKSEnable : 1\n"
             "  SOCKSProxy : 127.0.0.1\n"
             "  SOCKSPort : 18088\n"
+            "  ProxyAutoConfigEnable : 1\n"
+            "  ProxyAutoConfigURLString : https://corp.example.com/proxy.pac\n"
             "}\n"
         )
         with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=scutil_own)):
@@ -352,20 +368,44 @@ class TestLogsAndRouting(unittest.TestCase):
             "  SOCKSEnable : 1\n"
             "  SOCKSProxy : 127.0.0.1\n"
             "  SOCKSPort : 10808\n"
+            "  ProxyAutoConfigEnable : 1\n"
+            "  ProxyAutoConfigURLString : http://127.0.0.1:7890/pac\n"
             "}\n"
         )
         with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=scutil_happ)):
             self.assertEqual(
                 vpnguard.detect_foreign_system_proxies(),
-                ["HTTP 127.0.0.1:10809", "SOCKS 127.0.0.1:10808"],
+                ["HTTP 127.0.0.1:10809", "SOCKS 127.0.0.1:10808", "PAC http://127.0.0.1:7890/pac"],
             )
 
-        with mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=["utun4"]), \
-             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=[]), \
+        scutil_dns_out = (
+            "DNS configuration\n"
+            "resolver #1\n"
+            "  nameserver[0] : 198.18.0.2\n"
+            "  nameserver[1] : 127.0.0.1\n"
+        )
+        with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=scutil_dns_out)):
+            dns_conf, dns_warn = vpnguard.detect_foreign_dns_resolvers()
+        self.assertEqual(dns_conf, ["198.18.0.2"])
+        self.assertEqual(dns_warn, ["127.0.0.1"])
+
+        # Foreign proxy alone must block _cmd_on_locked without --force
+        with mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=["SOCKS 127.0.0.1:10808"]), \
+             mock.patch.object(vpnguard, "detect_foreign_dns_resolvers", return_value=([], ["127.0.0.1"])), \
              mock.patch.object(vpnguard, "write_desired_state") as wd_mock:
             rc = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=False))
         self.assertEqual(rc, 1)
         wd_mock.assert_not_called()
+
+        # FakeIP DNS conflict must block _cmd_on_locked without --force
+        with mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=[]), \
+             mock.patch.object(vpnguard, "detect_foreign_dns_resolvers", return_value=(["198.18.0.2"], [])), \
+             mock.patch.object(vpnguard, "write_desired_state") as wd_mock2:
+            rc2 = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=False))
+        self.assertEqual(rc2, 1)
+        wd_mock2.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -32,6 +32,23 @@ public struct DashboardView: View {
                 VStack(alignment: .leading, spacing: VGTheme.sectionSpacing) {
                     heroStatusCard
 
+                    if let conflictMsg = vm.status.conflictSummary {
+                        VGErrorBanner(
+                            message: vm.isKillSwitchArmed
+                                ? "Обнаружен конфликт маршрутизации во время работы (\(conflictMsg)). Отключите Happ или другой VPN, чтобы избежать потери сети."
+                                : "Обнаружен конфликт (\(conflictMsg)). Отключите Happ / другой VPN или его системный прокси перед включением.",
+                            retryTitle: vm.isKillSwitchArmed ? "Обновить" : "Включить принудительно"
+                        ) {
+                            Task {
+                                if vm.isKillSwitchArmed {
+                                    await vm.refreshStatus(fast: true)
+                                } else {
+                                    await vm.toggleProtection(force: true)
+                                }
+                            }
+                        }
+                    }
+
                     if let statusErr = vm.statusError {
                         VGErrorBanner(
                             message: "Ошибка опроса CLI: \(statusErr). Убедитесь, что выполнен `sudo ./install.sh`.",

@@ -133,8 +133,9 @@ public final class VPNGuardService {
     }
 
     // MARK: - Power & DNS Control
-    public func turnOn() async throws {
-        let result = await executor.execute(arguments: ["on"], timeout: 45.0)
+    public func turnOn(force: Bool = false) async throws {
+        let args = force ? ["on", "--force"] : ["on"]
+        let result = await executor.execute(arguments: args, timeout: 45.0)
         if !result.isSuccess {
             let details = result.stderr.isEmpty ? result.stdout : result.stderr
             throw VPNGuardError.commandFailed(Self.sanitizeCLIError(details, fallback: "Не удалось включить защиту"))

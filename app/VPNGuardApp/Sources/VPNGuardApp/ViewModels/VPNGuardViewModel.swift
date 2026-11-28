@@ -119,6 +119,8 @@ public final class VPNGuardViewModel: ObservableObject {
         self.autoFailoverEnabled = UserDefaults.standard.bool(forKey: Self.autoFailoverKey)
         self.hasSupportedBrowser = (service.findSupportedChromiumBrowser() != nil)
 
+        GitHubReleaseUpdater.shared.setDevRepoActive(hasLocalUpdateScript)
+
         checkLaunchAtLoginStatus()
 
         if let initialPauseEnd = service.readLocalPauseUntil() {
@@ -278,6 +280,10 @@ public final class VPNGuardViewModel: ObservableObject {
                     xrayRunning: newStatus.xrayRunning,
                     singboxRunning: newStatus.singboxRunning,
                     utunInterface: newStatus.utunInterface,
+                    conflictingTunnels: newStatus.conflictingTunnels,
+                    foreignSystemProxies: newStatus.foreignSystemProxies,
+                    conflictingDns: newStatus.conflictingDns,
+                    dnsWarnings: newStatus.dnsWarnings,
                     exitIp: prevIp,
                     exitLocation: self.status.exitLocation,
                     relayIp: newStatus.relayIp,
@@ -332,9 +338,9 @@ public final class VPNGuardViewModel: ObservableObject {
     }
 
     // MARK: - Power Toggle (Two-Phase Activation + stateEpoch)
-    public func toggleProtection() async {
+    public func toggleProtection(force: Bool = false) async {
         guard !isTogglingPower else { return }
-        let targetState = !isKillSwitchArmed
+        let targetState = force ? true : !isKillSwitchArmed
         stateEpoch &+= 1
         let opEpoch = stateEpoch
         statusTask?.cancel()
@@ -344,7 +350,7 @@ public final class VPNGuardViewModel: ObservableObject {
         do {
             if targetState {
                 showToast("Включение защиты VPNGuard...", isError: false)
-                try await service.turnOn()
+                try await service.turnOn(force: force)
                 guard opEpoch == stateEpoch else { return }
                 setPauseEndDate(nil)
                 // Phase 1: fast local check (PIDs, PF, utun99) -> immediately mark active
@@ -533,6 +539,7 @@ public final class VPNGuardViewModel: ObservableObject {
         sourceRepoPath = trimmed
         UserDefaults.standard.set(trimmed, forKey: Self.sourceRepoPathKey)
         updateCheckResult = nil
+        GitHubReleaseUpdater.shared.setDevRepoActive(hasLocalUpdateScript)
     }
 
     public var hasLocalUpdateScript: Bool {

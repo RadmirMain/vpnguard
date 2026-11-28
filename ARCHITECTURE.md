@@ -184,7 +184,7 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 - **GitHub Releases (`.github/workflows/release.yml` + `GitHubReleaseUpdater.swift`)**:
   - При пуше тега `v*` CI (`macos-15`) устанавливает `sing-box` и `xray` через Homebrew, прогоняет Swift и оффлайн Python-тесты, собирает `VPNGuard.app`, упаковывает системный бэкенд (`src/`, `bin/` за вычетом 30 МБ `vpnguard-xray` и `bin/vpnguard-exec`, предсобранный `libexec/vpnguard-exec`, `install.sh`, `backend.sha256`) в `Contents/Resources/backend/`, пакует бандл через `ditto`, считает `.sha256` и подписывает архив приватным ключом **Ed25519** (`RELEASE_SIGNING_PRIVATE_KEY` → `.sig`).
   - Приложение опрашивает `releases/latest` с `ETag` / `If-None-Match` (при `403` — `HEAD` redirect-фолбэк), проверяет Ed25519-подпись по вшитому публичному ключу, `SHA-256` и `codesign`, подготавливает staging на разделе `/Applications` и перезапускается через `nohup` (с логом в `~/Library/Logs/VPNGuard/github-update-relaunch.log`) без `open -n` и с таймаутом ожидания PID `10с`.
-  - После запуска новой версии приложение сверяет встроенный `backend.sha256` с `/usr/local/etc/vpnguard/backend.sha256` и при расхождении предлагает обновить системный слой через Touch ID (`install.sh --backend-only`).
+  - После запуска новой версии приложение сверяет встроенный `backend.sha256` с `/usr/local/etc/vpnguard/backend.sha256` и при расхождении предлагает обновить системный слой через Touch ID (`install.sh --backend-only`); в dev-режиме (при настроенном локальном `sourceRepoPath` с `update.sh`) эта проверка подавляется, чтобы не вызывать ложный индикатор после локального `./update.sh`.
 - **Локальное двухэтапное обновление (`update.sh`)**:
   - `update.sh --check` выполняет `git fetch` с таймаутом `5с` (`GIT_TERMINAL_PROMPT=0`) и сравнивает `backend.sha256` и `frontend.sha256`.
   - Сборка `.app` идёт от обычного пользователя в `/tmp`, `frontend.sha256`, `Resources/backend/` (без `vpnguard-xray` и `bin/vpnguard-exec`) и `xattr -cr` выполняются **до** `codesign --force --deep --sign -`.
@@ -210,7 +210,7 @@ app/VPNGuardApp/
 │       │   ├── DiagnosticsModels.swift  # DiagnosticsLogsSnapshot
 │       │   ├── RulesModels.swift
 │       │   ├── ServerModels.swift       # VlessPreviewParser, ServerPingResult, UpdateCheckResult
-│       │   ├── StatusModels.swift       # ProtectionState (+ .tunnelRecovering), SystemStatus (+ pauseUntil)
+│       │   ├── StatusModels.swift       # ProtectionState (+ .tunnelRecovering), SystemStatus (+ pauseUntil, conflict fields)
 │       │   └── TrafficModels.swift      # ClashConnection (+ ruleDisplay/dnsDisplay/chainsDisplay), ByteFormatter
 │       ├── Services/
 │       │   ├── AppDiscoveryService.swift
@@ -223,9 +223,9 @@ app/VPNGuardApp/
 │       └── Views/
 │           ├── Apps/ (AppPickerSheet.swift, AppsManagementView.swift — стабильный Binding по id + AppIconCache)
 │           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache, VGFormatters], ToastView.swift)
-│           ├── Dashboard/DashboardView.swift
-│           ├── Diagnostics/DiagnosticsView.swift # 14-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
-│           ├── MenuBar/MenuBarExtraView.swift    # Captive Portal (TimelineView), Tunnel Health, Browser Launcher
+│           ├── Dashboard/DashboardView.swift     # Статус изоляции, баннеры конфликтов (Happ/VPN/Proxy/FakeIP DNS) + --force
+│           ├── Diagnostics/DiagnosticsView.swift # 15-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
+│           ├── MenuBar/MenuBarExtraView.swift    # Captive Portal (TimelineView), Tunnel Health, Conflict Banner, Browser Launcher
 │           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
 │           ├── Traffic/TrafficMonitorView.swift  # Кешированная группировка, ViewThatFits, Live Runtime Inspector (keyboard/VoiceOver), 1-click rules

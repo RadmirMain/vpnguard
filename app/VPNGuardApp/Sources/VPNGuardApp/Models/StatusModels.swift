@@ -81,6 +81,10 @@ public struct SystemStatus: Codable, Equatable {
     public let xrayRunning: DaemonProcessInfo
     public let singboxRunning: DaemonProcessInfo
     public let utunInterface: String?
+    public let conflictingTunnels: [String]?
+    public let foreignSystemProxies: [String]?
+    public let conflictingDns: [String]?
+    public let dnsWarnings: [String]?
     public let exitIp: String?
     public let exitLocation: String?
     public let relayIp: String?
@@ -89,6 +93,26 @@ public struct SystemStatus: Codable, Equatable {
     public let clashApiUrl: String?
     public let clashApiSecret: String?
     public let pauseUntil: TimeInterval?
+
+    public var hasHardConflicts: Bool {
+        !(conflictingTunnels ?? []).isEmpty
+            || !(foreignSystemProxies ?? []).isEmpty
+            || !(conflictingDns ?? []).isEmpty
+    }
+
+    public var conflictSummary: String? {
+        var parts: [String] = []
+        if let tunnels = conflictingTunnels, !tunnels.isEmpty {
+            parts.append("VPN-туннель: \(tunnels.joined(separator: ", "))")
+        }
+        if let proxies = foreignSystemProxies, !proxies.isEmpty {
+            parts.append("Системный прокси: \(proxies.joined(separator: ", "))")
+        }
+        if let dns = conflictingDns, !dns.isEmpty {
+            parts.append("FakeIP DNS: \(dns.joined(separator: ", "))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    }
     
     public static var initial: SystemStatus {
         SystemStatus(
@@ -99,6 +123,10 @@ public struct SystemStatus: Codable, Equatable {
             xrayRunning: DaemonProcessInfo(running: false, pid: nil, gid: nil, user: nil),
             singboxRunning: DaemonProcessInfo(running: false, pid: nil, gid: nil, user: nil),
             utunInterface: nil,
+            conflictingTunnels: nil,
+            foreignSystemProxies: nil,
+            conflictingDns: nil,
+            dnsWarnings: nil,
             exitIp: nil,
             exitLocation: nil,
             relayIp: nil,

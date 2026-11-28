@@ -28,6 +28,15 @@ public struct MenuBarExtraView: View {
                     popoverErrorBanner(message: toast)
                 }
 
+                // MARK: - VPN / Proxy Conflict Banner
+                if let conflictMsg = vm.status.conflictSummary {
+                    popoverErrorBanner(
+                        message: vm.isKillSwitchArmed
+                            ? "Конфликт во время работы: \(conflictMsg). Отключите сторонний VPN."
+                            : "Конфликт: \(conflictMsg). Отключите Happ / другой VPN."
+                    )
+                }
+
                 // MARK: - Update / Backend Sync Quick Banner
                 if releaseUpdater.isUpdateAvailable || releaseUpdater.backendSyncNeeded || vm.updateCheckResult?.updateAvailable == true {
                     updateBanner
