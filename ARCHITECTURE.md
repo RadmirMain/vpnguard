@@ -225,14 +225,14 @@ app/VPNGuardApp/
 │           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache, VGFormatters], ToastView.swift)
 │           ├── Dashboard/DashboardView.swift     # Статус изоляции, баннеры конфликтов (Happ/VPN/Proxy/FakeIP DNS) + --force
 │           ├── Diagnostics/DiagnosticsView.swift # 15-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
-│           ├── MenuBar/MenuBarExtraView.swift    # Captive Portal (TimelineView), Tunnel Health, Conflict Banner, Browser Launcher
+│           ├── MenuBar/MenuBarExtraView.swift    # Компактный поповер (316 pt): статус, SakugaToggle, сервер/Exit IP, inline-переключение
 │           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
 │           ├── Traffic/TrafficMonitorView.swift  # Кешированная группировка, ViewThatFits, Live Runtime Inspector (keyboard/VoiceOver), 1-click rules
 │           ├── Websites/WebsitesManagementView.swift # Стабильный Binding по id + адаптивный LazyVGrid пресетов
 │           └── MainContainerView.swift           # Нативный List(selection:) Sidebar + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
 └── Tests/VPNGuardAppTests/
-    └── VPNGuardAppTests.swift                # 18 unit-тестов (AuditStatus, Explain chain, tunnelRecovering, SakugaSpring, Ed25519)
+    └── VPNGuardAppTests.swift                # Unit-тесты (AuditStatus, Explain chain, tunnelRecovering, SakugaSpring, Ed25519, WCAG, popover safePoint)
 ```
 
 ---

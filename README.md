@@ -68,10 +68,9 @@
 Приложение на SwiftUI (macOS 14+, MVVM) устанавливается в `/Applications/VPNGuard.app` и работает как в основном окне, так и в Menu Bar:
 
 1. **Menu Bar (`MenuBarExtra`)**:
-   - Мастер-переключатель защиты (включая жёлтый статус *«PF Kill-Switch активен — туннель восстанавливается»* с возможностью отключения) и живой статус туннеля (*«utun99 · N мс»* + счётчик `«Утечек остановлено»`).
+   - Компактный поповер (`316 pt`) из двух основных блоков: статус защиты с `SakugaToggle`, кнопкой настроек (с индикатором доступного обновления) и меню `•••` (пауза Wi-Fi 5 мин, выход), а также карточка активного сервера с `Exit IP` (кнопка копирования), локацией и inline-переключением серверов.
    - **Авторизация Wi-Fi (Captive Portal)** на 5 / 15 мин с обратным отсчётом `TimelineView`, сохранением блокировки `GID 888/889/890` (`/etc/pf.anchors/vpnguard-captive`), защищённым `pause_token`, детектом сна и досрочным автовозвратом по `captive.apple.com` (плюс сброс при `willSleep`).
-   - Быстрый запуск **«Открыть защищённый браузер»** (прямой запуск `vpnguard-browser` в песочнице `GID 888` без `sudo`, лог в `~/Library/Logs/VPNGuard/browser-launch.log`).
-   - Быстрая смена активного сервера и открытие окна обновлений прямо по клику на баннер.
+   - Контекстные баннеры отображаются только при ошибках, конфликтах маршрутизации или активной паузе Wi-Fi; запуск изолированного браузера `vpnguard-browser` (`GID 888`) доступен через CLI (`vpnguard run` / `vpnguard-browser`).
 2. **«Обзор» (Dashboard)**:
    - Статус демонов `vpnguard-xray`, `vpnguard-singbox`, `vpnguard-netwatch`, `PF Kill-Switch` (счётчик заблокированных пакетов), выходного IP и краткая сводка аудита.
    - Параллельный холодный старт (`refreshStatus --fast` + конкурентная загрузка правил/серверов) и гибридный мониторинг: нативный `utun99`-зонд каждые 2.5с, локальный `--fast` опрос каждые 45с, health-check прокси каждые 25с через переиспользуемую `URLSession` и `NWPathMonitor` для обновления UI (системный `dns-sync` / `sync-pf` при смене сети и пробуждении выполняет headless-демон `vpnguard-netwatch`).
@@ -167,10 +166,10 @@ sudo ./install.sh
 # 1. Оффлайн Python unit-тесты (без живого прокси и root)
 python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py -v
 
-# Полный набор Python-тестов на настроенном хосте (52 теста, включая test_launcher.py и test_proxy.py)
+# Полный набор Python-тестов на настроенном хосте (включая test_launcher.py и test_proxy.py)
 python3 -m unittest discover -s tests -v
 
-# 2. Swift unit-тесты (18 тестов) и Release-сборка (VPNGuardApp + vpnguard-netwatch)
+# 2. Swift unit-тесты и Release-сборка (VPNGuardApp + vpnguard-netwatch)
 swift test --package-path app/VPNGuardApp
 swift build --package-path app/VPNGuardApp -c release --arch arm64
 
