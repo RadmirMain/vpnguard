@@ -48,33 +48,13 @@ echo -n "APPL????" > "${OUTPUT_APP}/Contents/PkgInfo"
 )
 
 # Bundle backend payload + prebuilt vpnguard-exec + canonical backend.sha256 inside Resources/backend
+source "${REPO_ROOT}/scripts/backend-common.sh"
 BACKEND_DEST="${OUTPUT_APP}/Contents/Resources/backend"
-mkdir -p "${BACKEND_DEST}/libexec"
-if [[ -f "${REPO_ROOT}/install.sh" ]]; then
-    cp "${REPO_ROOT}/install.sh" "${BACKEND_DEST}/install.sh"
-    chmod +x "${BACKEND_DEST}/install.sh"
-fi
-if [[ -d "${REPO_ROOT}/src" ]]; then
-    rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='xray/xray.json' --exclude='servers.json' --exclude='.DS_Store' "${REPO_ROOT}/src" "${BACKEND_DEST}/"
-fi
-if [[ -d "${REPO_ROOT}/bin" ]]; then
-    rsync -a --exclude='.DS_Store' --exclude='vpnguard-xray' --exclude='vpnguard-exec' "${REPO_ROOT}/bin" "${BACKEND_DEST}/"
-fi
-if [[ -f "${REPO_ROOT}/src/vpnguard_exec.c" ]]; then
-    clang -Wall -Wextra -Werror -O2 -arch arm64 -o "${BACKEND_DEST}/libexec/vpnguard-exec" "${REPO_ROOT}/src/vpnguard_exec.c"
-fi
+NETWATCH_BIN=""
 if [[ -f "${BUILD_DIR}/vpnguard-netwatch" ]]; then
-    cp "${BUILD_DIR}/vpnguard-netwatch" "${BACKEND_DEST}/libexec/vpnguard-netwatch"
-    chmod 755 "${BACKEND_DEST}/libexec/vpnguard-netwatch"
+    NETWATCH_BIN="${BUILD_DIR}/vpnguard-netwatch"
 fi
-(
-    cd "${REPO_ROOT}"
-    find src bin install.sh -type f \
-        ! -name 'vpnguard-xray' ! -name 'vpnguard-exec' \
-        ! -name 'xray.json' ! -name 'servers.json' \
-        ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store' \
-        -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}' > "${BACKEND_DEST}/backend.sha256"
-)
+vpnguard_stage_backend_payload "${REPO_ROOT}" "${BACKEND_DEST}" "${NETWATCH_BIN}"
 
 echo "==> Stripping extended attributes & ad-hoc signing ${APP_BUNDLE_NAME}..."
 xattr -cr "${OUTPUT_APP}" 2>/dev/null || true

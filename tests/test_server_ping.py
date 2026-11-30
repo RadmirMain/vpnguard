@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -15,6 +16,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))
 
 import vpnguard
+from vpnguard_core import gid890_worker as vg_gid890
+from vpnguard_core import servers as vg_servers
 
 
 class TestServerPing(unittest.TestCase):
@@ -52,11 +55,11 @@ class TestServerPing(unittest.TestCase):
             return (24, None) if ip == "203.0.113.10" else (None, "timed out")
 
         buf = io.StringIO()
-        with mock.patch.object(vpnguard, "load_servers_store", return_value=store), \
+        with mock.patch.object(vg_servers, "load_servers_store", return_value=store), \
              mock.patch("os.geteuid", return_value=1000), \
-             mock.patch.object(vpnguard, "_get_physical_default_interface", return_value="en0"), \
+             mock.patch.object(vg_gid890, "_get_physical_default_interface", return_value="en0"), \
              mock.patch("socket.if_nametoindex", return_value=14), \
-             mock.patch.object(vpnguard, "_probe_tcp_rtt_single", side_effect=fake_probe), \
+             mock.patch.object(vg_gid890, "_probe_tcp_rtt_single", side_effect=fake_probe), \
              redirect_stdout(buf):
             rc = vpnguard.cmd_server_ping(argparse.Namespace(json=True))
 
@@ -93,12 +96,12 @@ class TestServerPing(unittest.TestCase):
         }
         buf = io.StringIO()
         with mock.patch("os.path.exists", return_value=True), \
-             mock.patch.object(vpnguard, "load_servers_store", return_value=store), \
-             mock.patch.object(vpnguard, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.88"]) as dns_mock, \
-             mock.patch.object(vpnguard, "apply_pf_egress", return_value=(True, "Loaded")) as pf_mock, \
-             mock.patch.object(vpnguard, "save_servers_store"), \
-             mock.patch.object(vpnguard, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}), \
-             mock.patch.object(vpnguard, "atomic_write_text"), \
+             mock.patch.object(vg_servers, "load_servers_store", return_value=store), \
+             mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.88"]) as dns_mock, \
+             mock.patch.object(vg_servers, "apply_pf_egress", return_value=(True, "Loaded")) as pf_mock, \
+             mock.patch.object(vg_servers, "save_servers_store"), \
+             mock.patch.object(vg_servers, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}), \
+             mock.patch.object(vg_servers, "atomic_write_text"), \
              mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1)), \
              redirect_stdout(buf):
             rc = vpnguard.cmd_server_sync_pf(argparse.Namespace())
@@ -167,18 +170,18 @@ class TestServerPing(unittest.TestCase):
                 json.dump(vpnguard.DEFAULT_RULES, f)
 
             sub_mock = mock.MagicMock(return_value=mock.MagicMock(returncode=0, stderr="", stdout=""))
-            with mock.patch.object(vpnguard, "SERVERS_FILE_PATH", srv_path), \
-                 mock.patch.object(vpnguard, "XRAY_CONF_PATH", xray_path), \
-                 mock.patch.object(vpnguard, "SINGBOX_CONF_PATH", sb_path), \
-                 mock.patch.object(vpnguard, "PF_EGRESS_FILE", pf_egress_path), \
-                 mock.patch.object(vpnguard, "RULES_FILE_PATH", rules_path), \
-                 mock.patch.object(vpnguard, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]) as dns_mock, \
-                 mock.patch.object(vpnguard, "validate_xray_config", return_value=(True, "OK")), \
-                 mock.patch.object(vpnguard, "apply_pf_egress", return_value=(True, "OK")), \
-                 mock.patch.object(vpnguard, "read_desired_state", return_value="off"), \
-                 mock.patch.object(vpnguard, "get_pf_status", return_value={"anchor_loaded": False}), \
-                 mock.patch.object(vpnguard, "get_xray_process_status", return_value={"running": False}), \
-                 mock.patch.object(vpnguard, "get_singbox_process_status", return_value={"running": False}), \
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "XRAY_CONF_PATH", xray_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "PF_EGRESS_FILE", pf_egress_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]) as dns_mock, \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "apply_pf_egress", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "read_desired_state", return_value="off"), \
+                 mock.patch.object(vg_servers, "get_pf_status", return_value={"anchor_loaded": False}), \
+                 mock.patch.object(vg_servers, "get_xray_process_status", return_value={"running": False}), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": False}), \
                  mock.patch("subprocess.run", sub_mock):
                 ok, msg = vpnguard.activate_server("s2")
 
@@ -218,21 +221,21 @@ class TestServerPing(unittest.TestCase):
 
             sub_mock = mock.MagicMock(return_value=mock.MagicMock(returncode=0, stderr="", stdout=""))
             priv_mock = mock.MagicMock(return_value=mock.MagicMock(returncode=0, stderr="", stdout=""))
-            with mock.patch.object(vpnguard, "SERVERS_FILE_PATH", srv_path), \
-                 mock.patch.object(vpnguard, "XRAY_CONF_PATH", xray_path), \
-                 mock.patch.object(vpnguard, "SINGBOX_CONF_PATH", sb_path), \
-                 mock.patch.object(vpnguard, "PF_EGRESS_FILE", pf_egress_path), \
-                 mock.patch.object(vpnguard, "RULES_FILE_PATH", rules_path), \
-                 mock.patch.object(vpnguard, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]), \
-                 mock.patch.object(vpnguard, "validate_xray_config", return_value=(True, "OK")), \
-                 mock.patch.object(vpnguard, "apply_pf_egress", return_value=(True, "OK")), \
-                 mock.patch.object(vpnguard, "run_privileged", priv_mock), \
-                 mock.patch.object(vpnguard, "read_desired_state", return_value="on"), \
-                 mock.patch.object(vpnguard, "get_pf_status", return_value={"anchor_loaded": True}), \
-                 mock.patch.object(vpnguard, "get_xray_process_status", return_value={"running": True}), \
-                 mock.patch.object(vpnguard, "get_singbox_process_status", return_value={"running": True}), \
-                 mock.patch.object(vpnguard, "check_port_listening", return_value=True), \
-                 mock.patch.object(vpnguard, "get_utun_status", return_value={"active": False, "interface": "utun99"}), \
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "XRAY_CONF_PATH", xray_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "PF_EGRESS_FILE", pf_egress_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]), \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "apply_pf_egress", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "run_privileged", priv_mock), \
+                 mock.patch.object(vg_servers, "read_desired_state", return_value="on"), \
+                 mock.patch.object(vg_servers, "get_pf_status", return_value={"anchor_loaded": True}), \
+                 mock.patch.object(vg_servers, "get_xray_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "check_port_listening", return_value=True), \
+                 mock.patch.object(vg_servers, "get_utun_status", return_value={"active": False, "interface": "utun99"}), \
                  mock.patch("time.sleep"), \
                  mock.patch("subprocess.run", sub_mock):
                 ok, msg = vpnguard.activate_server("s2")
@@ -260,25 +263,132 @@ class TestServerPing(unittest.TestCase):
             )
 
             # Now succeed when utun99 comes up
-            with mock.patch.object(vpnguard, "SERVERS_FILE_PATH", srv_path), \
-                 mock.patch.object(vpnguard, "XRAY_CONF_PATH", xray_path), \
-                 mock.patch.object(vpnguard, "SINGBOX_CONF_PATH", sb_path), \
-                 mock.patch.object(vpnguard, "PF_EGRESS_FILE", pf_egress_path), \
-                 mock.patch.object(vpnguard, "RULES_FILE_PATH", rules_path), \
-                 mock.patch.object(vpnguard, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]), \
-                 mock.patch.object(vpnguard, "validate_xray_config", return_value=(True, "OK")), \
-                 mock.patch.object(vpnguard, "apply_pf_egress", return_value=(True, "OK")), \
-                 mock.patch.object(vpnguard, "read_desired_state", return_value="on"), \
-                 mock.patch.object(vpnguard, "get_pf_status", return_value={"anchor_loaded": True}), \
-                 mock.patch.object(vpnguard, "get_xray_process_status", return_value={"running": True}), \
-                 mock.patch.object(vpnguard, "get_singbox_process_status", return_value={"running": True}), \
-                 mock.patch.object(vpnguard, "check_port_listening", return_value=True), \
-                 mock.patch.object(vpnguard, "get_utun_status", return_value={"active": True, "interface": "utun99"}), \
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "XRAY_CONF_PATH", xray_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "PF_EGRESS_FILE", pf_egress_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]), \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "apply_pf_egress", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "read_desired_state", return_value="on"), \
+                 mock.patch.object(vg_servers, "get_pf_status", return_value={"anchor_loaded": True}), \
+                 mock.patch.object(vg_servers, "get_xray_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "check_port_listening", return_value=True), \
+                 mock.patch.object(vg_servers, "get_utun_status", return_value={"active": True, "interface": "utun99"}), \
                  mock.patch("time.sleep"), \
                  mock.patch("subprocess.run", sub_mock):
                 ok2, msg2 = vpnguard.activate_server("s2")
 
             self.assertTrue(ok2, msg2)
+
+    def test_activate_server_offline_strips_duplicate_xray_error_log(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            srv_path = os.path.join(tmpdir, "servers.json")
+            xray_path = os.path.join(tmpdir, "xray.json")
+            sb_path = os.path.join(tmpdir, "sing-box.json")
+            pf_egress_path = os.path.join(tmpdir, "pf.egress.conf")
+            rules_path = os.path.join(tmpdir, "rules.json")
+
+            xray_cfg = {
+                "log": {"loglevel": "warning", "error": vpnguard.LOG_XRAY_PATH},
+                "outbounds": [{"protocol": "vless", "settings": {"vnext": [{"address": "203.0.113.10", "port": 443}]}}],
+            }
+            with open(srv_path, "w") as f:
+                json.dump({
+                    "activeId": "",
+                    "servers": [{"id": "s1", "name": "S1", "host": "203.0.113.10", "port": 443, "xrayConfig": xray_cfg}],
+                }, f)
+            with open(rules_path, "w") as f:
+                json.dump(vpnguard.DEFAULT_RULES, f)
+
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "XRAY_CONF_PATH", xray_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "PF_EGRESS_FILE", pf_egress_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "read_desired_state", return_value="off"), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": False}), \
+                 mock.patch.object(vg_servers, "get_pf_status", return_value={"anchor_loaded": False}):
+                ok, msg = vpnguard.activate_server("s1")
+
+            self.assertTrue(ok, msg)
+            with open(xray_path, "r") as f:
+                written = json.load(f)
+            self.assertNotIn("error", written["log"])
+
+    def test_cmd_server_sync_pf_acquires_lock_and_rotates_log_before_kickstart(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            srv_path = os.path.join(tmpdir, "servers.json")
+            sb_path = os.path.join(tmpdir, "sing-box.json")
+            rules_path = os.path.join(tmpdir, "rules.json")
+            with open(srv_path, "w") as f:
+                json.dump({
+                    "activeId": "s1",
+                    "servers": [{"id": "s1", "name": "S1", "host": "relay.example.com", "port": 443, "resolvedIps": ["203.0.113.1"]}],
+                }, f)
+            with open(rules_path, "w") as f:
+                json.dump(vpnguard.DEFAULT_RULES, f)
+
+            events = []
+
+            def fake_rotate(path, **_kwargs):
+                events.append(("rotate", path))
+
+            def fake_run(cmd, **_kwargs):
+                events.append(("run", cmd))
+                return mock.MagicMock(returncode=0)
+
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "acquire_state_lock") as lock_mock, \
+                 mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.2"]), \
+                 mock.patch.object(vg_servers, "apply_pf_egress", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "rotate_log_if_needed", side_effect=fake_rotate), \
+                 mock.patch("subprocess.run", side_effect=fake_run):
+                rc = vpnguard.cmd_server_sync_pf(argparse.Namespace())
+
+            self.assertEqual(rc, 0)
+            lock_mock.assert_called_once()
+            self.assertEqual(
+                events[1:],
+                [
+                    ("rotate", vpnguard.LOG_SINGBOX_PATH),
+                    ("run", ["launchctl", "kickstart", "-k", "system/com.vpnguard.singbox"]),
+                ],
+            )
+
+    def test_cmd_server_import_vless_and_delete_acquire_state_lock(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            srv_path = os.path.join(tmpdir, "servers.json")
+            with open(srv_path, "w") as f:
+                json.dump({
+                    "activeId": "s0",
+                    "servers": [{"id": "s0", "name": "Existing", "host": "203.0.113.1", "port": 443}],
+                }, f)
+            vless_uri = "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443?security=reality&pbk=testkey&sni=example.com#Node1"
+
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "acquire_state_lock") as lock_mock, \
+                 mock.patch.object(vg_servers, "read_stdin_bounded", return_value=vless_uri), \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")):
+                rc_imp = vpnguard.cmd_server_import_vless(argparse.Namespace(stdin=True, path=None))
+
+            self.assertEqual(rc_imp, 0)
+            self.assertEqual(lock_mock.call_count, 1)
+
+            store = vpnguard.load_servers_store(srv_path)
+            sid = next(s["id"] for s in store["servers"] if s["id"] != "s0")
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "acquire_state_lock") as lock_mock_del:
+                rc_del = vpnguard.cmd_server_delete(argparse.Namespace(stdin=False, server_id=sid))
+
+            self.assertEqual(rc_del, 0)
+            self.assertEqual(lock_mock_del.call_count, 1)
 
 
 if __name__ == "__main__":

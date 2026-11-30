@@ -14,6 +14,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))
 
 import vpnguard
+from vpnguard_core import lifecycle as vg_lifecycle
+from vpnguard_core import system as vg_system
 
 
 class TestPauseResume(unittest.TestCase):
@@ -53,13 +55,13 @@ class TestPauseResume(unittest.TestCase):
             pfile = os.path.join(tmpdir, "pause_until")
             tfile = os.path.join(tmpdir, "pause_token")
             pidfile = os.path.join(tmpdir, "pause_watcher.pid")
-            with mock.patch.object(vpnguard, "RUN_DIR", tmpdir), \
-                 mock.patch.object(vpnguard, "PAUSE_UNTIL_FILE", pfile), \
-                 mock.patch.object(vpnguard, "PAUSE_TOKEN_FILE", tfile), \
-                 mock.patch.object(vpnguard, "PAUSE_WATCHER_PID_FILE", pidfile), \
+            with mock.patch.object(vg_lifecycle, "RUN_DIR", tmpdir), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", pfile), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_TOKEN_FILE", tfile), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", pidfile), \
                  mock.patch("os.geteuid", return_value=0), \
-                 mock.patch.object(vpnguard, "_enter_captive_portal_mode") as captive_mock, \
-                 mock.patch.object(vpnguard, "_is_pause_watcher_alive", return_value=42424), \
+                 mock.patch.object(vg_lifecycle, "_enter_captive_portal_mode") as captive_mock, \
+                 mock.patch.object(vg_lifecycle, "_is_pause_watcher_alive", return_value=42424), \
                  mock.patch("subprocess.Popen") as popen_mock:
                 rc = vpnguard.cmd_pause(argparse.Namespace(seconds=300))
 
@@ -78,13 +80,13 @@ class TestPauseResume(unittest.TestCase):
             pidfile = os.path.join(tmpdir, "pause_watcher.pid")
             fake_proc = mock.MagicMock()
             fake_proc.pid = 51515
-            with mock.patch.object(vpnguard, "RUN_DIR", tmpdir), \
-                 mock.patch.object(vpnguard, "PAUSE_UNTIL_FILE", pfile), \
-                 mock.patch.object(vpnguard, "PAUSE_TOKEN_FILE", tfile), \
-                 mock.patch.object(vpnguard, "PAUSE_WATCHER_PID_FILE", pidfile), \
+            with mock.patch.object(vg_lifecycle, "RUN_DIR", tmpdir), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", pfile), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_TOKEN_FILE", tfile), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", pidfile), \
                  mock.patch("os.geteuid", return_value=0), \
-                 mock.patch.object(vpnguard, "_enter_captive_portal_mode"), \
-                 mock.patch.object(vpnguard, "_is_pause_watcher_alive", return_value=None), \
+                 mock.patch.object(vg_lifecycle, "_enter_captive_portal_mode"), \
+                 mock.patch.object(vg_lifecycle, "_is_pause_watcher_alive", return_value=None), \
                  mock.patch("subprocess.Popen", return_value=fake_proc) as popen_mock:
                 rc = vpnguard.cmd_pause(argparse.Namespace(seconds=300))
 
@@ -101,11 +103,11 @@ class TestPauseResume(unittest.TestCase):
             with open(pfile, "w", encoding="utf-8") as f:
                 f.write(f"{int(time.time()) + 120}\n")
 
-            with mock.patch.object(vpnguard, "RUN_DIR", tmpdir), \
-                 mock.patch.object(vpnguard, "PAUSE_UNTIL_FILE", pfile), \
-                 mock.patch.object(vpnguard, "PAUSE_WATCHER_PID_FILE", pidfile), \
+            with mock.patch.object(vg_lifecycle, "RUN_DIR", tmpdir), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", pfile), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", pidfile), \
                  mock.patch("os.geteuid", return_value=0), \
-                 mock.patch.object(vpnguard, "cmd_on", return_value=0) as cmd_on_mock:
+                 mock.patch.object(vg_lifecycle, "cmd_on", return_value=0) as cmd_on_mock:
                 rc = vpnguard.cmd_resume_if_expired(argparse.Namespace())
                 self.assertEqual(rc, 0)
                 cmd_on_mock.assert_not_called()
@@ -113,7 +115,7 @@ class TestPauseResume(unittest.TestCase):
                 # Now expire timestamp
                 with open(pfile, "w", encoding="utf-8") as f:
                     f.write(f"{int(time.time()) - 5}\n")
-                with mock.patch.object(vpnguard, "notify"):
+                with mock.patch.object(vg_lifecycle, "notify"):
                     rc = vpnguard.cmd_resume_if_expired(argparse.Namespace())
                 self.assertEqual(rc, 0)
                 cmd_on_mock.assert_called_once()
@@ -122,18 +124,18 @@ class TestPauseResume(unittest.TestCase):
         import fcntl
         with tempfile.TemporaryDirectory() as tmpdir:
             lock_path = os.path.join(tmpdir, "state.lock")
-            with mock.patch.object(vpnguard, "RUN_DIR", tmpdir), \
-                 mock.patch.object(vpnguard, "STATE_LOCK_PATH", lock_path), \
-                 mock.patch.object(vpnguard, "_STATE_LOCK_DEPTH", 0), \
-                 mock.patch.object(vpnguard, "_STATE_LOCK_FD", None):
+            with mock.patch.object(vg_system, "RUN_DIR", tmpdir), \
+                 mock.patch.object(vg_system, "STATE_LOCK_PATH", lock_path), \
+                 mock.patch.object(vg_system, "_STATE_LOCK_DEPTH", 0), \
+                 mock.patch.object(vg_system, "_STATE_LOCK_FD", None):
                 with vpnguard.acquire_state_lock(timeout=1.0):
-                    self.assertEqual(vpnguard._STATE_LOCK_DEPTH, 1)
+                    self.assertEqual(vg_system._STATE_LOCK_DEPTH, 1)
                     # Nested re-entrant acquisition must succeed without deadlock
                     with vpnguard.acquire_state_lock(timeout=0.1):
-                        self.assertEqual(vpnguard._STATE_LOCK_DEPTH, 2)
-                    self.assertEqual(vpnguard._STATE_LOCK_DEPTH, 1)
-                self.assertEqual(vpnguard._STATE_LOCK_DEPTH, 0)
-                self.assertIsNone(vpnguard._STATE_LOCK_FD)
+                        self.assertEqual(vg_system._STATE_LOCK_DEPTH, 2)
+                    self.assertEqual(vg_system._STATE_LOCK_DEPTH, 1)
+                self.assertEqual(vg_system._STATE_LOCK_DEPTH, 0)
+                self.assertIsNone(vg_system._STATE_LOCK_FD)
 
                 # External LOCK_EX must trigger TimeoutError cleanly
                 ext_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
@@ -148,7 +150,7 @@ class TestPauseResume(unittest.TestCase):
 
                 # Lock is acquirable again after contention clears
                 with vpnguard.acquire_state_lock(timeout=0.5):
-                    self.assertEqual(vpnguard._STATE_LOCK_DEPTH, 1)
+                    self.assertEqual(vg_system._STATE_LOCK_DEPTH, 1)
 
     def test_extract_non_tunnel_interface_ips_skips_loopback_utun_and_link_local(self):
         sample = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
@@ -206,6 +208,128 @@ utun99: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500
 
             set_response(200, "<HTML><BODY>Please login to Wi-Fi</BODY></HTML>")
             self.assertFalse(vpnguard._check_captive_portal_success(timeout=2.5))
+
+    def test_cmd_dns_sync_skips_when_desired_state_off_and_acquires_lock(self):
+        with mock.patch("os.geteuid", return_value=0), \
+             mock.patch.object(vg_lifecycle, "acquire_state_lock") as lock_mock, \
+             mock.patch.object(vg_lifecycle, "get_pf_status", return_value={"enabled": True, "anchor_loaded": True}), \
+             mock.patch.object(vg_lifecycle, "get_singbox_process_status", return_value={"running": True}), \
+             mock.patch.object(vg_lifecycle, "read_desired_state", return_value="off"), \
+             mock.patch.object(vg_lifecycle, "sync_system_dns") as sync_mock:
+            rc = vpnguard.cmd_dns_sync(argparse.Namespace())
+        self.assertEqual(rc, 0)
+        lock_mock.assert_called_once()
+        sync_mock.assert_not_called()
+
+    def test_cmd_pause_watcher_retries_outside_lock_and_cleans_pid_in_finally(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pid_file = os.path.join(tmpdir, "pause_watcher.pid")
+            until_file = os.path.join(tmpdir, "pause_until")
+            token_file = os.path.join(tmpdir, "pause_token")
+            with open(pid_file, "w") as f:
+                f.write(f"{os.getpid()}\n")
+            with open(until_file, "w") as f:
+                f.write("1000\n")
+            with open(token_file, "w") as f:
+                f.write("tok-1\n")
+
+            lock_held = {"active": False}
+            sleep_while_locked = []
+
+            from contextlib import contextmanager
+            @contextmanager
+            def tracked_lock(timeout=15.0):
+                lock_held["active"] = True
+                try:
+                    yield
+                finally:
+                    lock_held["active"] = False
+
+            def fake_sleep(secs):
+                sleep_while_locked.append((secs, lock_held["active"]))
+
+            with mock.patch("os.geteuid", return_value=0), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", pid_file), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", until_file), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_TOKEN_FILE", token_file), \
+                 mock.patch.object(vg_lifecycle, "acquire_state_lock", side_effect=tracked_lock), \
+                 mock.patch.object(vg_lifecycle, "cmd_on", side_effect=[1, 0]) as on_mock, \
+                 mock.patch.object(vg_lifecycle, "notify") as notify_mock, \
+                 mock.patch("time.time", return_value=2000.0), \
+                 mock.patch("time.monotonic", return_value=100.0), \
+                 mock.patch("time.sleep", side_effect=fake_sleep):
+                rc = vpnguard.cmd_pause_watcher(argparse.Namespace())
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(on_mock.call_count, 2)
+            self.assertEqual(sleep_while_locked, [(5, False)])
+            notify_mock.assert_called_once()
+            self.assertFalse(os.path.exists(pid_file))
+
+    def test_cmd_pause_watcher_exits_early_if_token_cleared_between_retries(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pid_file = os.path.join(tmpdir, "pause_watcher.pid")
+            until_file = os.path.join(tmpdir, "pause_until")
+            token_file = os.path.join(tmpdir, "pause_token")
+            with open(pid_file, "w") as f:
+                f.write(f"{os.getpid()}\n")
+            with open(until_file, "w") as f:
+                f.write("1000\n")
+            with open(token_file, "w") as f:
+                f.write("tok-1\n")
+
+            def fail_then_clear_token(_ns):
+                os.remove(token_file)
+                return 1
+
+            with mock.patch("os.geteuid", return_value=0), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", pid_file), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", until_file), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_TOKEN_FILE", token_file), \
+                 mock.patch.object(vg_lifecycle, "acquire_state_lock"), \
+                 mock.patch.object(vg_lifecycle, "cmd_on", side_effect=fail_then_clear_token) as on_mock, \
+                 mock.patch("time.time", return_value=2000.0), \
+                 mock.patch("time.monotonic", return_value=100.0), \
+                 mock.patch("time.sleep"):
+                rc = vpnguard.cmd_pause_watcher(argparse.Namespace())
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(on_mock.call_count, 1)
+            self.assertFalse(os.path.exists(pid_file))
+
+    def test_cmd_pause_watcher_clears_pause_state_after_exhausted_retries(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pid_file = os.path.join(tmpdir, "pause_watcher.pid")
+            until_file = os.path.join(tmpdir, "pause_until")
+            token_file = os.path.join(tmpdir, "pause_token")
+            log_pf = os.path.join(tmpdir, "vpnguard.log")
+            with open(pid_file, "w") as f:
+                f.write(f"{os.getpid()}\n")
+            with open(until_file, "w") as f:
+                f.write("1000\n")
+            with open(token_file, "w") as f:
+                f.write("tok-1\n")
+
+            with mock.patch("os.geteuid", return_value=0), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", pid_file), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", until_file), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_TOKEN_FILE", token_file), \
+                 mock.patch.object(vg_lifecycle, "LOG_PF_PATH", log_pf), \
+                 mock.patch.object(vg_lifecycle, "acquire_state_lock"), \
+                 mock.patch.object(vg_lifecycle, "cmd_on", return_value=1) as on_mock, \
+                 mock.patch.object(vg_lifecycle, "notify") as notify_mock, \
+                 mock.patch("time.time", return_value=2000.0), \
+                 mock.patch("time.monotonic", return_value=100.0), \
+                 mock.patch("time.sleep"):
+                rc = vpnguard.cmd_pause_watcher(argparse.Namespace())
+
+            self.assertEqual(rc, 1)
+            self.assertEqual(on_mock.call_count, 3)
+            self.assertFalse(os.path.exists(until_file))
+            self.assertFalse(os.path.exists(token_file))
+            self.assertFalse(os.path.exists(pid_file))
+            self.assertTrue(os.path.exists(log_pf))
+            notify_mock.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -93,6 +93,7 @@ public struct SystemStatus: Codable, Equatable {
     public let clashApiUrl: String?
     public let clashApiSecret: String?
     public let pauseUntil: TimeInterval?
+    public let netwatchActive: Bool?
 
     public var hasHardConflicts: Bool {
         !(conflictingTunnels ?? []).isEmpty
@@ -134,7 +135,8 @@ public struct SystemStatus: Codable, Equatable {
             activeServerName: nil,
             clashApiUrl: nil,
             clashApiSecret: nil,
-            pauseUntil: nil
+            pauseUntil: nil,
+            netwatchActive: nil
         )
     }
 }

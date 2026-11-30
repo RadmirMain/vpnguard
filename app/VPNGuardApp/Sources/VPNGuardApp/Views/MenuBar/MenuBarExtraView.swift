@@ -343,8 +343,7 @@ public struct MenuBarExtraView: View {
                 Spacer(minLength: VGPrimitives.Space.s6)
 
                 if isSwitching {
-                    ProgressView()
-                        .controlSize(.mini)
+                    SakugaCompactSpinner()
                 } else if let ping, let ms = ping.latencyMs, ping.reachable {
                     Text("\(ms) мс")
                         .font(VGTokens.Typography.monoCaption)

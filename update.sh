@@ -62,15 +62,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+source "${SCRIPT_DIR}/scripts/backend-common.sh"
+
 compute_backend_hash() {
-    (
-        cd "${SCRIPT_DIR}"
-        find src bin install.sh -type f \
-            ! -name 'vpnguard-xray' ! -name 'vpnguard-exec' \
-            ! -name 'xray.json' ! -name 'servers.json' \
-            ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store' \
-            -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
-    )
+    vpnguard_compute_backend_hash "${SCRIPT_DIR}"
 }
 
 compute_frontend_hash() {
@@ -153,6 +148,11 @@ if [[ "${FORCE_APP}" -eq 1 || ! -d "${TARGET_APP}" || -z "${INSTALLED_FRONTEND_H
     NEEDS_FRONTEND_UPDATE=1
 fi
 
+if [[ ! -x /usr/local/libexec/vpnguard-netwatch || ! -f /usr/local/etc/vpnguard/netwatch.sha256 ]]; then
+    NEEDS_FRONTEND_UPDATE=1
+    NEEDS_BACKEND_UPDATE=1
+fi
+
 if [[ "${CHECK_ONLY}" -eq 1 ]]; then
     UPDATE_AVAILABLE=false
     if [[ "${NEEDS_BACKEND_UPDATE}" -eq 1 || "${NEEDS_FRONTEND_UPDATE}" -eq 1 || "${REMOTE_AHEAD_COUNT}" -gt 0 ]]; then
@@ -202,6 +202,14 @@ if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
     cd "${APP_PKG_DIR}"
     swift build -c release --arch arm64
 
+    if [[ -f "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" ]]; then
+        BUILT_NETWATCH_HASH="$(shasum -a 256 "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" | awk '{print $1}')"
+        INSTALLED_NETWATCH_HASH="$(read_trimmed_file "/usr/local/etc/vpnguard/netwatch.sha256")"
+        if [[ -z "${INSTALLED_NETWATCH_HASH}" || "${BUILT_NETWATCH_HASH}" != "${INSTALLED_NETWATCH_HASH}" ]]; then
+            NEEDS_BACKEND_UPDATE=1
+        fi
+    fi
+
     mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Resources"
     cp "${APP_PKG_DIR}/.build/release/VPNGuardApp" "${STAGED_APP}/Contents/MacOS/VPNGuardApp"
     chmod +x "${STAGED_APP}/Contents/MacOS/VPNGuardApp"
@@ -216,17 +224,11 @@ if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
     echo -n "APPL????" > "${STAGED_APP}/Contents/PkgInfo"
     printf '%s\n' "${CURRENT_FRONTEND_HASH}" > "${STAGED_APP}/Contents/Resources/frontend.sha256"
 
-    mkdir -p "${STAGED_APP}/Contents/Resources/backend/libexec"
-    cp "${SCRIPT_DIR}/install.sh" "${STAGED_APP}/Contents/Resources/backend/install.sh"
-    chmod +x "${STAGED_APP}/Contents/Resources/backend/install.sh"
-    rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='xray/xray.json' --exclude='servers.json' --exclude='.DS_Store' "${SCRIPT_DIR}/src" "${STAGED_APP}/Contents/Resources/backend/"
-    rsync -a --exclude='.DS_Store' --exclude='vpnguard-xray' --exclude='vpnguard-exec' "${SCRIPT_DIR}/bin" "${STAGED_APP}/Contents/Resources/backend/"
-    clang -Wall -Wextra -Werror -O2 -arch arm64 -o "${STAGED_APP}/Contents/Resources/backend/libexec/vpnguard-exec" "${SCRIPT_DIR}/src/vpnguard_exec.c"
+    NETWATCH_BIN=""
     if [[ -f "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" ]]; then
-        cp "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" "${STAGED_APP}/Contents/Resources/backend/libexec/vpnguard-netwatch"
-        chmod 755 "${STAGED_APP}/Contents/Resources/backend/libexec/vpnguard-netwatch"
+        NETWATCH_BIN="${APP_PKG_DIR}/.build/release/vpnguard-netwatch"
     fi
-    printf '%s\n' "${CURRENT_BACKEND_HASH}" > "${STAGED_APP}/Contents/Resources/backend/backend.sha256"
+    vpnguard_stage_backend_payload "${SCRIPT_DIR}" "${STAGED_APP}/Contents/Resources/backend" "${NETWATCH_BIN}"
 
     # Strip extended attributes strictly BEFORE ad-hoc codesign
     xattr -cr "${STAGED_APP}" 2>/dev/null || true
@@ -242,11 +244,7 @@ if [[ "${NEEDS_BACKEND_UPDATE}" -eq 1 ]]; then
     else
         # Stage outside TCC-protected folders (e.g. ~/Desktop) so osascript administrator shell can read it
         BACKEND_STAGE_ROOT="$(mktemp -d "/tmp/vpnguard-backend.XXXXXX")"
-        cp "${SCRIPT_DIR}/install.sh" "${BACKEND_STAGE_ROOT}/install.sh"
-        chmod +x "${BACKEND_STAGE_ROOT}/install.sh"
-        rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='xray/xray.json' --exclude='servers.json' --exclude='.DS_Store' "${SCRIPT_DIR}/src" "${BACKEND_STAGE_ROOT}/"
-        rsync -a --exclude='.DS_Store' --exclude='vpnguard-xray' --exclude='vpnguard-exec' "${SCRIPT_DIR}/bin" "${BACKEND_STAGE_ROOT}/"
-        printf '%s\n' "${CURRENT_BACKEND_HASH}" > "${BACKEND_STAGE_ROOT}/backend.sha256"
+        vpnguard_stage_backend_payload "${SCRIPT_DIR}" "${BACKEND_STAGE_ROOT}"
         BACKEND_INSTALLER="${BACKEND_STAGE_ROOT}/install.sh"
     fi
 

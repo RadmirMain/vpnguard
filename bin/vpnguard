@@ -10,13 +10,13 @@ PYTHON_BIN="/usr/bin/python3"
 # 1. Local repo check (when running directly from git repository checkout)
 REPO_SRC="${SCRIPT_DIR}/../src/vpnguard.py"
 if [[ -f "${REPO_SRC}" ]]; then
-    exec "${PYTHON_BIN}" -s "${REPO_SRC}" "$@"
+    exec "${PYTHON_BIN}" -sB "${REPO_SRC}" "$@"
 fi
 
 # 2. System-wide installed location
 SYSTEM_SRC="/usr/local/share/vpnguard/src/vpnguard.py"
 if [[ -f "${SYSTEM_SRC}" ]]; then
-    exec "${PYTHON_BIN}" -s "${SYSTEM_SRC}" "$@"
+    exec "${PYTHON_BIN}" -sB "${SYSTEM_SRC}" "$@"
 fi
 
 echo "[!] Error: Could not locate vpnguard.py!" >&2

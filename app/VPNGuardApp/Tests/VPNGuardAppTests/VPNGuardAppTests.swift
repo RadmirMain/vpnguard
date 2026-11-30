@@ -452,4 +452,154 @@ final class VPNGuardAppTests: XCTestCase {
         let nearEdge = engine.safePoint(CGPoint(x: 308, y: 42))
         XCTAssertLessThanOrEqual(nearEdge.x, VGComponentTokens.Popover.width - 44)
     }
+
+    func testSystemStatusDecodesNetwatchActivePresentAndAbsent() throws {
+        let basePayload = """
+        {
+          "is_protection_on": true,
+          "pf_enabled": true,
+          "pf_rules_count": 12,
+          "pf_blocked_packets": 0,
+          "xray_running": {"running": true, "pid": 100, "gid": 889, "user": "_vpnguard_proxy"},
+          "singbox_running": {"running": true, "pid": 101, "gid": 890, "user": "root"},
+          "utun_interface": "utun99"
+        """
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        let withTrue = (basePayload + ", \"netwatch_active\": true }").data(using: .utf8)!
+        let decodedTrue = try decoder.decode(SystemStatus.self, from: withTrue)
+        XCTAssertEqual(decodedTrue.netwatchActive, true)
+
+        let withFalse = (basePayload + ", \"netwatch_active\": false }").data(using: .utf8)!
+        let decodedFalse = try decoder.decode(SystemStatus.self, from: withFalse)
+        XCTAssertEqual(decodedFalse.netwatchActive, false)
+
+        let withoutField = (basePayload + " }").data(using: .utf8)!
+        let decodedAbsent = try decoder.decode(SystemStatus.self, from: withoutField)
+        XCTAssertNil(decodedAbsent.netwatchActive)
+    }
+
+    @MainActor
+    func testTrafficAggregatorFiltersSearchesGroupsAndSorts() {
+        let c1 = ClashConnection(
+            id: "1",
+            metadata: ClashMetadata(network: "tcp", destinationIP: "203.0.113.10", destinationPort: "443", host: "api.example.com", dnsMode: "normal", processPath: "/Applications/Google Chrome.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"),
+            upload: 100,
+            download: 400,
+            start: "2026-01-01T00:00:00Z",
+            chains: ["xray-upstream"],
+            rule: "DomainSuffix",
+            rulePayload: "example.com"
+        )
+        let c2 = ClashConnection(
+            id: "2",
+            metadata: ClashMetadata(network: "tcp", destinationIP: "203.0.113.10", destinationPort: "443", host: "api.example.com", dnsMode: "normal", processPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            upload: 50,
+            download: 150,
+            start: "2026-01-01T00:00:01Z",
+            chains: ["xray-upstream"],
+            rule: "DomainSuffix",
+            rulePayload: "example.com"
+        )
+        let c3 = ClashConnection(
+            id: "3",
+            metadata: ClashMetadata(network: "tcp", destinationIP: "198.51.100.20", destinationPort: "8443", host: "mail.ru", dnsMode: "normal", processPath: "/Applications/Mail.app/Contents/MacOS/Mail"),
+            upload: 300,
+            download: 700,
+            start: "2026-01-01T00:00:02Z",
+            chains: ["direct"],
+            rule: "DomainSuffix",
+            rulePayload: "ru"
+        )
+
+        let allRes = TrafficAggregator.aggregate(connections: [c1, c2, c3], filter: .all, searchQuery: "")
+        XCTAssertEqual(allRes.filtered.count, 3)
+        XCTAssertEqual(allRes.grouped.count, 2)
+        // c3 has 1000 bytes, c1+c2 has 700 bytes -> c3 sorted first
+        XCTAssertEqual(allRes.grouped[0].destinationHost, "mail.ru")
+        XCTAssertEqual(allRes.grouped[0].totalDownload, 700)
+        XCTAssertEqual(allRes.grouped[1].destinationHost, "api.example.com")
+        XCTAssertEqual(allRes.grouped[1].connectionCount, 2)
+        XCTAssertEqual(allRes.grouped[1].totalDownload, 550)
+        XCTAssertEqual(allRes.grouped[1].totalUpload, 150)
+
+        let proxyRes = TrafficAggregator.aggregate(connections: [c1, c2, c3], filter: .proxy, searchQuery: "")
+        XCTAssertEqual(proxyRes.filtered.map(\.id), ["1", "2"])
+
+        let directRes = TrafficAggregator.aggregate(connections: [c1, c2, c3], filter: .direct, searchQuery: "")
+        XCTAssertEqual(directRes.filtered.map(\.id), ["3"])
+
+        let portSearch = TrafficAggregator.aggregate(connections: [c1, c2, c3], filter: .all, searchQuery: "8443")
+        XCTAssertEqual(portSearch.filtered.map(\.id), ["3"])
+
+        let ipSearch = TrafficAggregator.aggregate(connections: [c1, c2, c3], filter: .all, searchQuery: "203.0.113.10")
+        XCTAssertEqual(ipSearch.filtered.map(\.id), ["1", "2"])
+    }
+
+    @MainActor
+    func testDomainControllersStateAndObjectWillChangeForwarding() {
+        var toasts: [(String, Bool)] = []
+        let store = RulesStore(
+            onToast: { msg, isErr in toasts.append((msg, isErr)) },
+            onRefreshStatus: {}
+        )
+        store.addDomain(input: "https://WWW.Claude.AI/chat", action: .proxy)
+        XCTAssertEqual(store.rules.domains.count, 1)
+        XCTAssertEqual(store.rules.domains[0].domain, "claude.ai")
+        XCTAssertTrue(store.hasUnappliedChanges)
+
+        // Duplicate domain is rejected with error toast
+        store.addDomain(input: "claude.ai", action: .direct)
+        XCTAssertEqual(store.rules.domains.count, 1)
+        XCTAssertEqual(toasts.last?.1, true)
+
+        // Discard restores lastAppliedRules
+        store.discardChanges()
+        XCTAssertTrue(store.rules.domains.isEmpty)
+        XCTAssertFalse(store.hasUnappliedChanges)
+
+        // DiagnosticsController markdown generation
+        let diag = DiagnosticsController(
+            onToast: { _, _ in },
+            onNeedStateSnapshot: {
+                DiagnosticsController.StateSnapshot(
+                    isProtectionActive: true,
+                    status: .initial,
+                    activeServerName: "TestNode"
+                )
+            }
+        )
+        let md = diag.buildMarkdownReport()
+        XCTAssertTrue(md.contains("# VPNGuard Diagnostic Report"))
+        XCTAssertTrue(md.contains("- **Protection Active:** true"))
+        XCTAssertTrue(md.contains("- **Active Server:** TestNode"))
+
+        // PauseSessionController countdown formatting
+        let pauseCtrl = PauseSessionController(
+            onToast: { _, _ in },
+            onAdvanceEpoch: { 1 },
+            onCurrentEpoch: { 1 },
+            onIsTogglingPower: { false },
+            onIsProtectionActive: { false },
+            onRefreshStatus: { _, _ in },
+            onWakeSettled: {}
+        )
+        pauseCtrl.setPauseEndDate(Date().addingTimeInterval(120))
+        XCTAssertTrue(pauseCtrl.isPauseActive)
+        XCTAssertNotNil(pauseCtrl.menuBarPauseText)
+        pauseCtrl.setPauseEndDate(nil)
+        XCTAssertFalse(pauseCtrl.isPauseActive)
+
+        // VPNGuardViewModel forwards child objectWillChange notifications
+        let vm = VPNGuardViewModel()
+        var forwardedChanges = 0
+        let cancellable = vm.objectWillChange.sink { _ in
+            forwardedChanges += 1
+        }
+        vm.rulesStore.addDomain(input: "openai.com", action: .proxy)
+        XCTAssertGreaterThanOrEqual(forwardedChanges, 1)
+        cancellable.cancel()
+    }
 }

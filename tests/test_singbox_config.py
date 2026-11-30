@@ -14,6 +14,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))
 
 import vpnguard
+from vpnguard_core import lifecycle as vg_lifecycle
 
 
 class TestSingboxConfig(unittest.TestCase):
@@ -288,13 +289,13 @@ class TestSingboxConfig(unittest.TestCase):
                 return mock.MagicMock(returncode=0, stderr="", stdout="")
 
             with mock.patch("os.geteuid", return_value=0), \
-                 mock.patch.object(vpnguard, "_clear_pause_state"), \
-                 mock.patch.object(vpnguard, "write_desired_state", side_effect=fake_write_state), \
-                 mock.patch.object(vpnguard, "get_active_relay_endpoint", return_value=(["203.0.113.10"], 443)), \
-                 mock.patch.object(vpnguard, "write_pf_egress_file"), \
-                 mock.patch.object(vpnguard, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}), \
-                 mock.patch.object(vpnguard, "atomic_write_text"), \
-                 mock.patch.object(vpnguard, "sync_active_server_metadata"), \
+                 mock.patch.object(vg_lifecycle, "_clear_pause_state"), \
+                 mock.patch.object(vg_lifecycle, "write_desired_state", side_effect=fake_write_state), \
+                 mock.patch.object(vg_lifecycle, "get_active_relay_endpoint", return_value=(["203.0.113.10"], 443)), \
+                 mock.patch.object(vg_lifecycle, "write_pf_egress_file"), \
+                 mock.patch.object(vg_lifecycle, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}), \
+                 mock.patch.object(vg_lifecycle, "atomic_write_text"), \
+                 mock.patch.object(vg_lifecycle, "sync_active_server_metadata"), \
                  mock.patch("os.replace"), \
                  mock.patch("os.chmod"), \
                  mock.patch("subprocess.run", side_effect=fake_run):
@@ -322,12 +323,12 @@ class TestSingboxConfig(unittest.TestCase):
                 return mock.MagicMock(returncode=0, stderr="", stdout="")
 
             with mock.patch("os.geteuid", return_value=0), \
-                 mock.patch.object(vpnguard, "_clear_pause_state"), \
-                 mock.patch.object(vpnguard, "write_desired_state", side_effect=fake_write_fail), \
-                 mock.patch.object(vpnguard, "get_active_relay_endpoint", return_value=(["203.0.113.10"], 443)), \
-                 mock.patch.object(vpnguard, "write_pf_egress_file"), \
-                 mock.patch.object(vpnguard, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}), \
-                 mock.patch.object(vpnguard, "atomic_write_text"), \
+                 mock.patch.object(vg_lifecycle, "_clear_pause_state"), \
+                 mock.patch.object(vg_lifecycle, "write_desired_state", side_effect=fake_write_fail), \
+                 mock.patch.object(vg_lifecycle, "get_active_relay_endpoint", return_value=(["203.0.113.10"], 443)), \
+                 mock.patch.object(vg_lifecycle, "write_pf_egress_file"), \
+                 mock.patch.object(vg_lifecycle, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}), \
+                 mock.patch.object(vg_lifecycle, "atomic_write_text"), \
                  mock.patch("os.path.exists", side_effect=lambda p: False if ".tmp_" in str(p) else True), \
                  mock.patch("subprocess.run", side_effect=fake_run_check_fail):
                 rc2 = vpnguard.cmd_on(argparse.Namespace(json=True, fast=True))

@@ -17,6 +17,9 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))
 
 import vpnguard
+from vpnguard_core import diagnostics as vg_diagnostics
+from vpnguard_core import lifecycle as vg_lifecycle
+from vpnguard_core import network as vg_network
 
 
 class TestLogsAndRouting(unittest.TestCase):
@@ -126,7 +129,7 @@ class TestLogsAndRouting(unittest.TestCase):
                 return mock.MagicMock(returncode=0, stdout="pass out quick inet proto tcp from any to 203.0.113.10 port = 443 group = 889\n")
             return mock.MagicMock(returncode=1, stdout="")
 
-        with mock.patch.object(vpnguard, "_run_pfctl", side_effect=fake_run_pfctl):
+        with mock.patch.object(vg_network, "_run_pfctl", side_effect=fake_run_pfctl):
             st = vpnguard.get_pf_status()
 
         self.assertEqual(calls.count(["-a", "vpnguard", "-s", "rules", "-v"]), 1)
@@ -148,11 +151,11 @@ class TestLogsAndRouting(unittest.TestCase):
                 "(2) USB 10/100/1000 LAN\n"
                 "(Hardware Port: USB 10/100/1000 LAN, Device: en5)\n"
             )
-            with mock.patch.object(vpnguard, "DNS_BACKUP_PATH", backup_path), \
-                 mock.patch.object(vpnguard, "_get_active_en_interfaces", return_value={"en0"}), \
-                 mock.patch.object(vpnguard, "_get_service_dns", return_value=["1.1.1.1"]), \
-                 mock.patch.object(vpnguard, "_set_service_dns") as set_mock, \
-                 mock.patch.object(vpnguard, "flush_dns_cache") as flush_mock, \
+            with mock.patch.object(vg_network, "DNS_BACKUP_PATH", backup_path), \
+                 mock.patch.object(vg_network, "_get_active_en_interfaces", return_value={"en0"}), \
+                 mock.patch.object(vg_network, "_get_service_dns", return_value=["1.1.1.1"]), \
+                 mock.patch.object(vg_network, "_set_service_dns") as set_mock, \
+                 mock.patch.object(vg_network, "flush_dns_cache") as flush_mock, \
                  mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout=ns_order)):
                 ok, _ = vpnguard.sync_system_dns()
 
@@ -174,11 +177,11 @@ class TestLogsAndRouting(unittest.TestCase):
                 f.write("pf ok\n")
 
             buf = io.StringIO()
-            with mock.patch.object(vpnguard, "LOG_SINGBOX_PATH", sb_log), \
-                 mock.patch.object(vpnguard, "LOG_XRAY_PATH", xr_log), \
-                 mock.patch.object(vpnguard, "LOG_PF_PATH", pf_log), \
-                 mock.patch.object(vpnguard, "_collect_sensitive_literals", return_value=["198.51.100.42"]), \
-                 mock.patch.object(vpnguard, "_run_diag_cmd", return_value="pass out proto tcp to 198.51.100.42"), \
+            with mock.patch.object(vg_diagnostics, "LOG_SINGBOX_PATH", sb_log), \
+                 mock.patch.object(vg_diagnostics, "LOG_XRAY_PATH", xr_log), \
+                 mock.patch.object(vg_diagnostics, "LOG_PF_PATH", pf_log), \
+                 mock.patch.object(vg_diagnostics, "_collect_sensitive_literals", return_value=["198.51.100.42"]), \
+                 mock.patch.object(vg_diagnostics, "_run_diag_cmd", return_value="pass out proto tcp to 198.51.100.42"), \
                  redirect_stdout(buf):
                 rc = vpnguard.cmd_logs(argparse.Namespace(json=True))
 
@@ -218,15 +221,15 @@ class TestLogsAndRouting(unittest.TestCase):
     def test_cmd_status_json_includes_decoupled_health_flags(self):
         import argparse, io, contextlib, time
         buf = io.StringIO()
-        with mock.patch.object(vpnguard, "load_config", return_value={}), \
-             mock.patch.object(vpnguard, "get_pf_status", return_value={"enabled": True, "anchor_loaded": True, "rules_count": 10, "blocked_packets": 3}), \
-             mock.patch.object(vpnguard, "get_xray_process_status", return_value={"running": False, "pid": None, "group": None, "user": None}), \
-             mock.patch.object(vpnguard, "get_singbox_process_status", return_value={"running": False, "pid": None, "gid": None, "user": None}), \
-             mock.patch.object(vpnguard, "get_utun_status", return_value={"active": False, "interface": None}), \
-             mock.patch.object(vpnguard, "get_netwatch_process_status", return_value={"running": True, "pid": 999}), \
-             mock.patch.object(vpnguard, "get_active_relay_ip", return_value="203.0.113.10"), \
-             mock.patch.object(vpnguard, "_read_pause_until", return_value=int(time.time()) + 120), \
-             mock.patch.object(vpnguard, "_read_pause_token", return_value="abc123"):
+        with mock.patch.object(vg_diagnostics, "load_config", return_value={}), \
+             mock.patch.object(vg_diagnostics, "get_pf_status", return_value={"enabled": True, "anchor_loaded": True, "rules_count": 10, "blocked_packets": 3}), \
+             mock.patch.object(vg_diagnostics, "get_xray_process_status", return_value={"running": False, "pid": None, "group": None, "user": None}), \
+             mock.patch.object(vg_diagnostics, "get_singbox_process_status", return_value={"running": False, "pid": None, "gid": None, "user": None}), \
+             mock.patch.object(vg_diagnostics, "get_utun_status", return_value={"active": False, "interface": None}), \
+             mock.patch.object(vg_diagnostics, "get_netwatch_process_status", return_value={"running": True, "pid": 999}), \
+             mock.patch.object(vg_diagnostics, "get_active_relay_ip", return_value="203.0.113.10"), \
+             mock.patch.object(vg_diagnostics, "_read_pause_until", return_value=int(time.time()) + 120), \
+             mock.patch.object(vg_diagnostics, "_read_pause_token", return_value="abc123"):
             with contextlib.redirect_stdout(buf):
                 rc = vpnguard.cmd_status(argparse.Namespace(json=True, fast=True))
         self.assertEqual(rc, 1)
@@ -241,21 +244,21 @@ class TestLogsAndRouting(unittest.TestCase):
     def test_cmd_test_json_emits_four_states_and_session_gid_check(self):
         import argparse, io, contextlib
         buf = io.StringIO()
-        with mock.patch.object(vpnguard, "EXEC_HELPER_PATH", "/nonexistent/helper"), \
-             mock.patch.object(vpnguard, "LOCAL_EXEC_HELPER", "/nonexistent/helper"), \
-             mock.patch.object(vpnguard, "load_config", return_value={}), \
-             mock.patch.object(vpnguard, "get_pf_status", return_value={
+        with mock.patch.object(vg_diagnostics, "EXEC_HELPER_PATH", "/nonexistent/helper"), \
+             mock.patch.object(vg_diagnostics, "LOCAL_EXEC_HELPER", "/nonexistent/helper"), \
+             mock.patch.object(vg_diagnostics, "load_config", return_value={}), \
+             mock.patch.object(vg_diagnostics, "get_pf_status", return_value={
                  "enabled": False, "main_anchor_linked": False, "anchor_loaded": False,
                  "has_group_888": False, "has_group_889": False, "rules_count": 0
              }), \
-             mock.patch.object(vpnguard, "query_physical_ip", return_value={"ip": "203.0.113.1"}), \
-             mock.patch.object(vpnguard, "get_xray_process_status", return_value={"running": False, "pid": None, "group": None, "user": None, "is_root": False}), \
-             mock.patch.object(vpnguard, "check_port_listening", return_value=False), \
-             mock.patch.object(vpnguard, "get_utun_status", return_value={"active": False, "interface": None}), \
-             mock.patch.object(vpnguard, "get_netwatch_process_status", return_value={"running": False, "pid": None}), \
-             mock.patch.object(vpnguard, "read_desired_state", return_value="on"), \
-             mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=[]), \
-             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=[]), \
+             mock.patch.object(vg_diagnostics, "query_physical_ip", return_value={"ip": "203.0.113.1"}), \
+             mock.patch.object(vg_diagnostics, "get_xray_process_status", return_value={"running": False, "pid": None, "group": None, "user": None, "is_root": False}), \
+             mock.patch.object(vg_diagnostics, "check_port_listening", return_value=False), \
+             mock.patch.object(vg_diagnostics, "get_utun_status", return_value={"active": False, "interface": None}), \
+             mock.patch.object(vg_diagnostics, "get_netwatch_process_status", return_value={"running": False, "pid": None}), \
+             mock.patch.object(vg_diagnostics, "read_desired_state", return_value="on"), \
+             mock.patch.object(vg_diagnostics, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vg_diagnostics, "detect_foreign_system_proxies", return_value=[]), \
              mock.patch("os.geteuid", return_value=501), \
              mock.patch("os.getgroups", return_value=[20, 12, 888]):
             with contextlib.redirect_stdout(buf):
@@ -390,22 +393,89 @@ class TestLogsAndRouting(unittest.TestCase):
         self.assertEqual(dns_warn, ["127.0.0.1"])
 
         # Foreign proxy alone must block _cmd_on_locked without --force
-        with mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=[]), \
-             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=["SOCKS 127.0.0.1:10808"]), \
-             mock.patch.object(vpnguard, "detect_foreign_dns_resolvers", return_value=([], ["127.0.0.1"])), \
-             mock.patch.object(vpnguard, "write_desired_state") as wd_mock:
+        with mock.patch.object(vg_lifecycle, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vg_lifecycle, "detect_foreign_system_proxies", return_value=["SOCKS 127.0.0.1:10808"]), \
+             mock.patch.object(vg_lifecycle, "detect_foreign_dns_resolvers", return_value=([], ["127.0.0.1"])), \
+             mock.patch.object(vg_lifecycle, "write_desired_state") as wd_mock:
             rc = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=False))
         self.assertEqual(rc, 1)
         wd_mock.assert_not_called()
 
         # FakeIP DNS conflict must block _cmd_on_locked without --force
-        with mock.patch.object(vpnguard, "detect_conflicting_vpn_tunnels", return_value=[]), \
-             mock.patch.object(vpnguard, "detect_foreign_system_proxies", return_value=[]), \
-             mock.patch.object(vpnguard, "detect_foreign_dns_resolvers", return_value=(["198.18.0.2"], [])), \
-             mock.patch.object(vpnguard, "write_desired_state") as wd_mock2:
+        with mock.patch.object(vg_lifecycle, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vg_lifecycle, "detect_foreign_system_proxies", return_value=[]), \
+             mock.patch.object(vg_lifecycle, "detect_foreign_dns_resolvers", return_value=(["198.18.0.2"], [])), \
+             mock.patch.object(vg_lifecycle, "write_desired_state") as wd_mock2:
             rc2 = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=False))
         self.assertEqual(rc2, 1)
         wd_mock2.assert_not_called()
+
+    def test_cmd_rules_apply_locked_rotates_singbox_log_before_kickstart_and_rollback(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rules_path = os.path.join(tmpdir, "rules.json")
+            sb_path = os.path.join(tmpdir, "sing-box.json")
+            with open(rules_path, "w") as f:
+                json.dump(vpnguard.DEFAULT_RULES, f)
+            with open(sb_path, "w") as f:
+                json.dump({"old": "sb"}, f)
+
+            events = []
+
+            def fake_rotate(path, **_kwargs):
+                events.append(("rotate", path))
+
+            def fake_run(cmd, **_kwargs):
+                if cmd[:3] == ["launchctl", "kickstart", "-k"]:
+                    events.append(("kickstart", cmd[3]))
+                return mock.MagicMock(returncode=0)
+
+            with mock.patch.object(vg_lifecycle, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_lifecycle, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_lifecycle, "get_active_relay_endpoint", return_value=(["203.0.113.1"], 443)), \
+                 mock.patch.object(vg_lifecycle, "get_singbox_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_lifecycle, "get_utun_status", return_value={"active": False}), \
+                 mock.patch.object(vg_lifecycle, "rotate_log_if_needed", side_effect=fake_rotate), \
+                 mock.patch("subprocess.run", side_effect=fake_run), \
+                 mock.patch("time.sleep"):
+                rc = vpnguard._cmd_rules_apply_locked(dict(vpnguard.DEFAULT_RULES))
+
+            self.assertEqual(rc, 1)
+            self.assertEqual(
+                events,
+                [
+                    ("rotate", vpnguard.LOG_SINGBOX_PATH),
+                    ("kickstart", "system/com.vpnguard.singbox"),
+                    ("rotate", vpnguard.LOG_SINGBOX_PATH),
+                    ("kickstart", "system/com.vpnguard.singbox"),
+                ],
+            )
+
+    def test_chromium_candidates_match_between_browser_script_and_swift_service(self):
+        import re
+        sh_path = os.path.join(PROJECT_ROOT, "src", "browser", "vpnguard-browser")
+        swift_path = os.path.join(
+            PROJECT_ROOT,
+            "app", "VPNGuardApp", "Sources", "VPNGuardApp", "Services", "BrowserLauncherService.swift"
+        )
+        with open(sh_path, "r", encoding="utf-8") as f:
+            sh_text = f.read()
+        with open(swift_path, "r", encoding="utf-8") as f:
+            swift_text = f.read()
+
+        sh_block = re.search(r"for rel in \\\s*(.*?);\s*do", sh_text, re.DOTALL)
+        self.assertIsNotNone(sh_block)
+        sh_candidates = re.findall(r'"([^"]+\.app/Contents/MacOS/[^"]+)"', sh_block.group(1))
+
+        swift_block = re.search(
+            r"supportedChromiumCandidates:\s*\[String\]\s*=\s*\[(.*?)\]",
+            swift_text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(swift_block)
+        swift_candidates = re.findall(r'"([^"]+\.app/Contents/MacOS/[^"]+)"', swift_block.group(1))
+
+        self.assertGreater(len(sh_candidates), 0)
+        self.assertEqual(sh_candidates, swift_candidates)
 
 
 if __name__ == "__main__":

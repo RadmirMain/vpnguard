@@ -164,7 +164,7 @@ sudo ./install.sh
 
 ```bash
 # 1. Оффлайн Python unit-тесты (без живого прокси и root)
-python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py -v
+python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py tests/test_vpnguard_core_dag.py -v
 
 # Полный набор Python-тестов на настроенном хосте (включая test_launcher.py и test_proxy.py)
 python3 -m unittest discover -s tests -v

@@ -1,0 +1,182 @@
+import Foundation
+import AppKit
+
+@MainActor
+public final class PauseSessionController: ObservableObject {
+    @Published public private(set) var pauseEndDate: Date? = nil
+    @Published public var isTogglingPause: Bool = false
+
+    public var isPauseActive: Bool {
+        guard let end = pauseEndDate else { return false }
+        return end.timeIntervalSinceNow > 0
+    }
+
+    public var menuBarPauseText: String? {
+        guard let endDate = pauseEndDate else { return nil }
+        return VGFormatters.formatCountdown(until: endDate)
+    }
+
+    private let service: VPNGuardService
+    private let onToast: (String, Bool) -> Void
+    private let onAdvanceEpoch: () -> UInt64
+    private let onCurrentEpoch: () -> UInt64
+    private let onIsTogglingPower: () -> Bool
+    private let onIsProtectionActive: () -> Bool
+    private let onRefreshStatus: (Bool, UInt64?) async -> Void
+    private let onWakeSettled: () async -> Void
+
+    private var pauseExpirationTask: Task<Void, Never>?
+    private var isResumingFromPause: Bool = false
+    nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
+
+    public init(
+        service: VPNGuardService = .shared,
+        onToast: @escaping (String, Bool) -> Void,
+        onAdvanceEpoch: @escaping () -> UInt64,
+        onCurrentEpoch: @escaping () -> UInt64,
+        onIsTogglingPower: @escaping () -> Bool,
+        onIsProtectionActive: @escaping () -> Bool,
+        onRefreshStatus: @escaping (Bool, UInt64?) async -> Void,
+        onWakeSettled: @escaping () async -> Void
+    ) {
+        self.service = service
+        self.onToast = onToast
+        self.onAdvanceEpoch = onAdvanceEpoch
+        self.onCurrentEpoch = onCurrentEpoch
+        self.onIsTogglingPower = onIsTogglingPower
+        self.onIsProtectionActive = onIsProtectionActive
+        self.onRefreshStatus = onRefreshStatus
+        self.onWakeSettled = onWakeSettled
+    }
+
+    deinit {
+        pauseExpirationTask?.cancel()
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    public func bootstrapFromLocalPauseIfNeeded() {
+        if let initialPauseEnd = service.readLocalPauseUntil() {
+            setPauseEndDate(initialPauseEnd)
+        }
+    }
+
+    public func startWorkspaceObservers() {
+        guard workspaceObservers.isEmpty else { return }
+
+        let sleepObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isPauseActive else { return }
+                await self.resumeFromPauseNow()
+            }
+        }
+
+        let wakeObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let end = self.pauseEndDate, end.timeIntervalSinceNow <= 0 {
+                    await self.handlePauseExpiration()
+                } else if let localEnd = self.service.readLocalPauseUntil() {
+                    self.setPauseEndDate(localEnd)
+                } else {
+                    try? await self.service.resumeIfExpired()
+                    await self.onRefreshStatus(true, nil)
+                }
+                await self.onWakeSettled()
+            }
+        }
+
+        workspaceObservers = [sleepObs, wakeObs]
+    }
+
+    public func pauseForWifi(seconds: Int = 300) async {
+        guard !isTogglingPause && !onIsTogglingPower() else { return }
+        isTogglingPause = true
+        defer { isTogglingPause = false }
+
+        let opEpoch = onAdvanceEpoch()
+
+        do {
+            onToast("Включение режима авторизации Wi-Fi (Captive Portal)...", false)
+            let endDate = try await service.pauseProtection(seconds: seconds)
+            guard opEpoch == onCurrentEpoch() else { return }
+            setPauseEndDate(endDate)
+            await onRefreshStatus(true, opEpoch)
+            let mins = seconds / 60
+            onToast("Режим авторизации Wi-Fi (\(mins) мин) активен. Защита вернётся автоматически.", false)
+        } catch {
+            guard opEpoch == onCurrentEpoch() else { return }
+            onToast("Ошибка паузы: \(error.localizedDescription)", true)
+            await onRefreshStatus(true, opEpoch)
+        }
+    }
+
+    public func resumeFromPauseNow() async {
+        guard !isTogglingPause && !onIsTogglingPower() else { return }
+        isTogglingPause = true
+        defer { isTogglingPause = false }
+
+        let opEpoch = onAdvanceEpoch()
+
+        do {
+            onToast("Возобновление защиты VPNGuard...", false)
+            try await service.turnOn()
+            guard opEpoch == onCurrentEpoch() else { return }
+            setPauseEndDate(nil)
+            await onRefreshStatus(false, opEpoch)
+            onToast("Защита VPNGuard восстановлена", false)
+        } catch {
+            guard opEpoch == onCurrentEpoch() else { return }
+            onToast("Ошибка возобновления: \(error.localizedDescription)", true)
+            await onRefreshStatus(true, opEpoch)
+        }
+    }
+
+    public func setPauseEndDate(_ date: Date?) {
+        pauseEndDate = date
+        pauseExpirationTask?.cancel()
+        pauseExpirationTask = nil
+
+        guard let target = date else { return }
+
+        let delay = target.timeIntervalSinceNow
+        if delay <= 0 {
+            Task { await handlePauseExpiration() }
+            return
+        }
+
+        pauseExpirationTask = Task { @MainActor [weak self] in
+            let nanos = UInt64(max(0.05, delay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard let self, !Task.isCancelled else { return }
+            self.pauseExpirationTask = nil
+            await self.handlePauseExpiration()
+        }
+    }
+
+    public func handlePauseExpiration() async {
+        guard !isResumingFromPause else { return }
+        isResumingFromPause = true
+        defer { isResumingFromPause = false }
+
+        do {
+            try await service.resumeIfExpired()
+            setPauseEndDate(nil)
+            await onRefreshStatus(false, nil)
+            if onIsProtectionActive() {
+                onToast("Пауза завершена: защита снова активна", false)
+            }
+        } catch {
+            await onRefreshStatus(true, nil)
+        }
+    }
+}

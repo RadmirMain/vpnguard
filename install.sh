@@ -217,7 +217,7 @@ fi
 echo -e "${C_BOLD}[5/9] Deploying sing-box configuration (/usr/local/etc/vpnguard/sing-box.json)...${C_RESET}"
 API_SECRET_FILE="/usr/local/etc/vpnguard/api_secret"
 if [[ ! -f "${API_SECRET_FILE}" ]]; then
-    python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "${API_SECRET_FILE}"
+    python3 -IB -c 'import secrets; print(secrets.token_hex(16))' > "${API_SECRET_FILE}"
 fi
 chown root:admin "${API_SECRET_FILE}"
 chmod 640 "${API_SECRET_FILE}"
@@ -228,7 +228,7 @@ if [[ ! -f "/usr/local/etc/vpnguard/rules.json" ]] && [[ -f "${SCRIPT_DIR}/src/r
     chmod 644 /usr/local/etc/vpnguard/rules.json
 fi
 
-python3 -I -c "
+python3 -IB -c "
 import json, sys, os
 sys.path.insert(0, '${SCRIPT_DIR}/src')
 import vpnguard
@@ -298,6 +298,9 @@ if [[ -z "${NETWATCH_SRC}" && -f "${SCRIPT_DIR}/app/VPNGuardApp/Package.swift" ]
     fi
 fi
 if [[ -n "${NETWATCH_SRC}" ]]; then
+    shasum -a 256 "${NETWATCH_SRC}" | awk '{print $1}' > /usr/local/etc/vpnguard/netwatch.sha256
+    chown root:wheel /usr/local/etc/vpnguard/netwatch.sha256
+    chmod 644 /usr/local/etc/vpnguard/netwatch.sha256
     cp -f "${NETWATCH_SRC}" /usr/local/libexec/vpnguard-netwatch
     chown root:wheel /usr/local/libexec/vpnguard-netwatch
     chmod 755 /usr/local/libexec/vpnguard-netwatch
@@ -362,7 +365,9 @@ mkdir -p /usr/local/bin /usr/local/share/vpnguard
 rm -rf /usr/local/share/vpnguard/src
 cp -R "${SCRIPT_DIR}/src" /usr/local/share/vpnguard/src
 chown -R root:wheel /usr/local/share/vpnguard
-chmod -R 755 /usr/local/share/vpnguard
+find /usr/local/share/vpnguard -type d -exec chmod 755 {} +
+find /usr/local/share/vpnguard -type f -exec chmod 644 {} +
+find /usr/local/share/vpnguard -type f \( -name '*.sh' -o -name 'vpnguard-browser' \) -exec chmod 755 {} +
 
 if [[ "${BACKEND_ONLY}" -eq 1 && -f "${SCRIPT_DIR}/libexec/vpnguard-exec" ]] && file -b "${SCRIPT_DIR}/libexec/vpnguard-exec" | grep -q "Mach-O"; then
     cp -f "${SCRIPT_DIR}/libexec/vpnguard-exec" /usr/local/bin/vpnguard-exec
@@ -489,14 +494,8 @@ if [[ -x "/usr/local/libexec/vpnguard-netwatch" && -f "/Library/LaunchDaemons/co
 fi
 
 # Persist backend source hash so update.sh & GitHubReleaseUpdater match identically
-(
-    cd "${SCRIPT_DIR}"
-    find src bin install.sh -type f \
-        ! -name 'vpnguard-xray' ! -name 'vpnguard-exec' \
-        ! -name 'xray.json' ! -name 'servers.json' \
-        ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store' \
-        -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}' > /usr/local/etc/vpnguard/backend.sha256
-)
+source "${SCRIPT_DIR}/scripts/backend-common.sh"
+vpnguard_compute_backend_hash "${SCRIPT_DIR}" > /usr/local/etc/vpnguard/backend.sha256
 chown root:wheel /usr/local/etc/vpnguard/backend.sha256 2>/dev/null || true
 chmod 644 /usr/local/etc/vpnguard/backend.sha256 2>/dev/null || true
 

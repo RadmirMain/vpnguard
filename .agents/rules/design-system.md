@@ -21,7 +21,7 @@ These rules govern all UI work in `app/VPNGuardApp/` and must be followed for ev
 - **Popover Clearance:** `MenuBarExtraView` must use `SakugaStageContainer(isPopover: true)` with generous inner padding so `NSPopover` bounds do not clip bursts or liquid toggle splashes.
 
 ## 3. Sakuga Controls, Drama Tiers & Keyboard Focus
-- **Controls:** Use `SakugaButton`, `SakugaToggle`, `SakugaCompactToggle`, `SakugaCheckbox`, `SakugaTabs`, `SakugaProgress`, and `ToastView` (`Views/Sakuga/SakugaControls.swift` & `Views/Common/ToastView.swift`) instead of generic `.borderedProminent` buttons, `.toggleStyle(.switch)`, or segmented `Picker`s. Use `SakugaToggle` for the primary VPN power switch and `SakugaCompactToggle` for dense lists/settings.
+- **Controls:** Use `SakugaButton`, `SakugaToggle`, `SakugaCompactToggle`, `SakugaCheckbox`, `SakugaTabs`, `SakugaProgress`, `SakugaCompactSpinner`, and `ToastView` (`Views/Sakuga/SakugaControls.swift` & `Views/Common/ToastView.swift`) instead of generic `.borderedProminent` buttons, `.toggleStyle(.switch)`, or segmented `Picker`s. Use `SakugaToggle` for the primary VPN power switch and `SakugaCompactToggle` for dense lists/settings.
   - **Tier 1 (High Impact — burst + shards + puffs + `don`):** Main VPN power toggle/button, PF Kill-Switch / `Apply` rules, Diagnostics run, Update apply.
   - **Tier 2 (Medium Impact — ticks/puff + `kachi`/`zuza`):** Server switching, tab switching (`SakugaTabs`), secondary toolbar actions, `ToastView` landing.
   - **Tier 3 (Light Impact — squash/stretch only):** Dense checkboxes (`lightMode: true`), search/filter inputs, log scrolling.

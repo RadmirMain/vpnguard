@@ -31,7 +31,7 @@ jobs:
 
       - name: Run Python unit tests
         run: |
-          python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py -v
+          python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py tests/test_vpnguard_core_dag.py -v
 
       - name: Determine release version
         id: ver
@@ -43,7 +43,13 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             VERSION="${TAG#v}"
           fi
-          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+          EXPECTED_VERSION="$(tr -d '[:space:]' < VERSION)"
+          ACTUAL_VERSION="${VERSION#v}"
+          if [[ "${ACTUAL_VERSION}" != "${EXPECTED_VERSION}" ]]; then
+            echo "Version mismatch: tag/input '${ACTUAL_VERSION}' != VERSION file '${EXPECTED_VERSION}'" >&2
+            exit 1
+          fi
+          echo "version=${ACTUAL_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build VPNGuard.app (Release arm64) with bundled backend
@@ -65,20 +71,12 @@ jobs:
             -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}' > dist/VPNGuard.app/Contents/Resources/frontend.sha256
 
           # Bundle backend payload + prebuilt vpnguard-exec + canonical backend.sha256 inside Resources/backend
-          mkdir -p dist/VPNGuard.app/Contents/Resources/backend/libexec
-          cp "${REPO_ROOT}/install.sh" dist/VPNGuard.app/Contents/Resources/backend/install.sh
-          chmod +x dist/VPNGuard.app/Contents/Resources/backend/install.sh
-          rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='xray/xray.json' --exclude='servers.json' --exclude='.DS_Store' "${REPO_ROOT}/src" dist/VPNGuard.app/Contents/Resources/backend/
-          rsync -a --exclude='.DS_Store' --exclude='vpnguard-xray' --exclude='vpnguard-exec' "${REPO_ROOT}/bin" dist/VPNGuard.app/Contents/Resources/backend/
-          clang -Wall -Wextra -Werror -O2 -arch arm64 -o dist/VPNGuard.app/Contents/Resources/backend/libexec/vpnguard-exec "${REPO_ROOT}/src/vpnguard_exec.c"
-          (
-            cd "${REPO_ROOT}"
-            find src bin install.sh -type f \
-              ! -name 'vpnguard-xray' ! -name 'vpnguard-exec' \
-              ! -name 'xray.json' ! -name 'servers.json' \
-              ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store' \
-              -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
-          ) > dist/VPNGuard.app/Contents/Resources/backend/backend.sha256
+          source "${REPO_ROOT}/scripts/backend-common.sh"
+          NETWATCH_BIN=""
+          if [[ -f .build/release/vpnguard-netwatch ]]; then
+            NETWATCH_BIN=".build/release/vpnguard-netwatch"
+          fi
+          vpnguard_stage_backend_payload "${REPO_ROOT}" "dist/VPNGuard.app/Contents/Resources/backend" "${NETWATCH_BIN}"
 
           xattr -cr dist/VPNGuard.app || true
           codesign --force --deep --sign - dist/VPNGuard.app

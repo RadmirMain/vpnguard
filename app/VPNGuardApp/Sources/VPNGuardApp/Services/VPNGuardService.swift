@@ -183,197 +183,20 @@ public final class VPNGuardService {
 
     // MARK: - Sandbox Launchers (Direct user execution, NEVER sudo)
     public func findSupportedChromiumBrowser() -> String? {
-        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
-        let appDirs = ["/Applications", homeApps]
-        let relCandidates = [
-            "Google Chrome.app/Contents/MacOS/Google Chrome",
-            "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-            "Brave Browser.app/Contents/MacOS/Brave Browser",
-            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "Chromium.app/Contents/MacOS/Chromium",
-            "Ungoogled Chromium.app/Contents/MacOS/Chromium",
-            "Vivaldi.app/Contents/MacOS/Vivaldi",
-            "Arc.app/Contents/MacOS/Arc"
-        ]
-        for dir in appDirs {
-            for rel in relCandidates {
-                let path = (dir as NSString).appendingPathComponent(rel)
-                if FileManager.default.isExecutableFile(atPath: path) {
-                    return path
-                }
-            }
-        }
-        return nil
+        BrowserLauncherService.shared.findSupportedChromiumBrowser()
     }
 
     public func launchProtectedBrowser() async throws {
-        let browserPath = "/usr/local/bin/vpnguard-browser"
-        guard FileManager.default.isExecutableFile(atPath: browserPath) else {
-            throw VPNGuardError.commandFailed("Не найден \(browserPath). Выполните установку/обновление бэкенда.")
-        }
-        guard findSupportedChromiumBrowser() != nil else {
-            throw VPNGuardError.commandFailed("Не найден Chromium-браузер (Chrome, Brave, Edge, Arc, Vivaldi или Chromium). Fallback на Safari запрещён для защиты от утечек.")
-        }
-        let logDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/VPNGuard")
-        try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-        let logPath = (logDir as NSString).appendingPathComponent("browser-launch.log")
-        try await launchDetachedProcess(executablePath: browserPath, arguments: [], logPath: logPath)
-    }
-
-    private func launchDetachedProcess(executablePath: String, arguments: [String], logPath: String) async throws {
-        FileManager.default.createFile(atPath: logPath, contents: nil, attributes: nil)
-        guard let logHandle = FileHandle(forWritingAtPath: logPath) else {
-            throw VPNGuardError.commandFailed("Не удалось открыть лог запуска \(logPath)")
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executablePath)
-        process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = logHandle
-        process.standardError = logHandle
-
-        final class OnceFlag: @unchecked Sendable {
-            private let lock = NSLock()
-            private var done = false
-            func tryAcquire() -> Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                if done { return false }
-                done = true
-                return true
-            }
-        }
-
-        let earlyExitStatus: Int32? = try await withCheckedThrowingContinuation { continuation in
-            let once = OnceFlag()
-
-            process.terminationHandler = { proc in
-                guard once.tryAcquire() else { return }
-                continuation.resume(returning: proc.terminationStatus)
-            }
-
-            do {
-                try process.run()
-            } catch {
-                try? logHandle.close()
-                if once.tryAcquire() {
-                    continuation.resume(throwing: VPNGuardError.commandFailed("Ошибка запуска: \(error.localizedDescription)"))
-                }
-                return
-            }
-
-            // Close parent descriptor immediately so child never blocks on pipe buffers
-            try? logHandle.close()
-
-            // If child is still alive after 1.2s, consider launch healthy and detach
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.2) {
-                guard once.tryAcquire() else { return }
-                continuation.resume(returning: nil)
-            }
-        }
-
-        if let exitCode = earlyExitStatus, exitCode != 0 {
-            let rawLog = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
-            let snippet = String(rawLog.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
-            throw VPNGuardError.commandFailed(snippet.isEmpty ? "Процесс завершился с кодом \(exitCode)" : snippet)
-        }
+        try await BrowserLauncherService.shared.launchProtectedBrowser()
     }
 
     // MARK: - Native App & Backend Updater
     public func checkForUpdates(repoPath: String) async throws -> UpdateCheckResult {
-        let scriptPath = (repoPath as NSString).appendingPathComponent("update.sh")
-        guard FileManager.default.isExecutableFile(atPath: scriptPath) else {
-            throw VPNGuardError.commandFailed("Скрипт обновления не найден по пути: \(scriptPath)")
-        }
-
-        let output = try await runUserScript(executable: "/bin/bash", arguments: [scriptPath, "--check"])
-        guard let data = output.data(using: .utf8) else {
-            throw VPNGuardError.decodingError("Пустой ответ от update.sh --check")
-        }
-        do {
-            return try jsonDecoder.decode(UpdateCheckResult.self, from: data)
-        } catch {
-            throw VPNGuardError.decodingError("Ошибка разбора статуса обновления: \(error.localizedDescription)")
-        }
+        try await LocalRepoUpdater.shared.checkForUpdates(repoPath: repoPath)
     }
 
     public func runUpdateScript(repoPath: String, forceApp: Bool = false, forceBackend: Bool = false) async throws -> String {
-        let scriptPath = (repoPath as NSString).appendingPathComponent("update.sh")
-        guard FileManager.default.isExecutableFile(atPath: scriptPath) else {
-            throw VPNGuardError.commandFailed("Скрипт обновления не найден по пути: \(scriptPath)")
-        }
-
-        let currentPid = ProcessInfo.processInfo.processIdentifier
-        var args = [scriptPath, "--from-app-pid", "\(currentPid)"]
-        if forceApp {
-            args.append("--force-app")
-        }
-        if forceBackend {
-            args.append("--force-backend")
-        }
-        return try await runUserScript(executable: "/bin/bash", arguments: args)
-    }
-
-    private func runUserScript(executable: String, arguments: [String]) async throws -> String {
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = arguments
-                var env = ProcessInfo.processInfo.environment
-                env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                process.environment = env
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: VPNGuardError.commandFailed(error.localizedDescription))
-                    return
-                }
-
-                let lock = NSLock()
-                var outData = Data()
-                var errData = Data()
-                let ioGroup = DispatchGroup()
-
-                ioGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let d = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    lock.lock()
-                    outData = d
-                    lock.unlock()
-                    ioGroup.leave()
-                }
-
-                ioGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let d = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    lock.lock()
-                    errData = d
-                    lock.unlock()
-                    ioGroup.leave()
-                }
-
-                process.waitUntilExit()
-                ioGroup.wait()
-
-                let outStr = String(data: outData, encoding: .utf8) ?? ""
-                let errStr = String(data: errData, encoding: .utf8) ?? ""
-                let combined = [outStr, errStr].filter { !$0.isEmpty }.joined(separator: "\n")
-
-                if process.terminationStatus == 0 {
-                    continuation.resume(returning: outStr.isEmpty ? combined : outStr)
-                } else {
-                    continuation.resume(throwing: VPNGuardError.commandFailed(combined.isEmpty ? "Ошибка выполнения скрипта (код \(process.terminationStatus))" : combined))
-                }
-            }
-        }
+        try await LocalRepoUpdater.shared.runUpdateScript(repoPath: repoPath, forceApp: forceApp, forceBackend: forceBackend)
     }
 
     // MARK: - Rules (via stdin)

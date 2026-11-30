@@ -725,3 +725,28 @@ public struct SakugaProgress: View {
         }
     }
 }
+
+public struct SakugaCompactSpinner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+
+    public init() {}
+
+    private var isCalm: Bool { quietMode || reduceMotion }
+
+    public var body: some View {
+        TimelineView(.animation(paused: isCalm)) { timeline in
+            let angle = isCalm ? 45.0 : (timeline.date.timeIntervalSinceReferenceDate * 300.0)
+                .truncatingRemainder(dividingBy: 360.0)
+            ZStack {
+                Circle()
+                    .stroke(SakugaTheme.ink.opacity(0.22), lineWidth: 2)
+                Circle()
+                    .trim(from: 0.08, to: 0.68)
+                    .stroke(SakugaTheme.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    .rotationEffect(.degrees(angle))
+            }
+            .frame(width: 12, height: 12)
+        }
+    }
+}

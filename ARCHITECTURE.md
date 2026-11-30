@@ -161,7 +161,9 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 `/etc/sudoers.d/vpnguard` разрешает исключительно точные команды:
 - `--stdin` (с ограничением `MAX_STDIN_BYTES = 1 MiB` в `read_stdin_bounded()`): `rules apply --stdin`, `server import-vless --stdin`, `server activate --stdin`, `server delete --stdin`, `server update --stdin`.
 - Точные команды без пользовательских аргументов: `on`, `off`, `pause 300`, `pause 900`, `resume-if-expired`, `dns-sync`, `status`, `status --json`, `status --json --fast`, `rules get`, `server list`, `server list --json`, `server ping --json`, `server sync-pf`, `test`, `test --json`, `logs --json`, а также read-only `pfctl`.
-- Мутирующие команды (`on`, `off`, `pause`, `resume-if-expired`, `rules apply`, `server activate`, `server update`) и фаза возврата в `pause-watcher` сериализуются через re-entrant неблокирующий `acquire_state_lock()` (`fcntl.flock`, `/var/run/vpnguard/state.lock`, таймаут 15с).
+- Мутирующие команды (`on`, `off`, `pause`, `resume-if-expired`, `dns-sync`, `rules apply`, `server import-vless`, `server activate`, `server delete`, `server sync-pf`, `server update`) и фаза возврата в `pause-watcher` сериализуются через re-entrant неблокирующий `acquire_state_lock()` (`fcntl.flock`, `/var/run/vpnguard/state.lock`, таймаут 15с).
+- Системная копия CLI запускается с `python3 -sB` (а инсталлятор с `python3 -IB`), что исключает появление `__pycache__/*.pyc` в `/usr/local/share/vpnguard/src/`.
+- Модульная структура CLI (`src/vpnguard.py` + `src/vpnguard_core/`) организована как строгий DAG сверху вниз: `constants` → `system` → `gid890_worker` / `routing` → `network` → `servers` / `sandbox` → `lifecycle` → `diagnostics` (где `cmd_test` разбит на 15 отдельных `_audit_check_*` функций).
 
 ### 5.3. Санитизация и ротация диагностических логов (`vpnguard logs --json`)
 Логи в `/var/log/vpnguard*.log` недоступны непривилегированному GUI напрямую (`640 root:wheel` / `_vpnguard_proxy`).
@@ -172,7 +174,7 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 
 ### 5.4. Fail-Safe пауза для Captive Portal (`vpnguard pause`) и Headless Watcher (`vpnguard-netwatch`)
 - **Captive Portal 2.0 (`vpnguard pause`)**: останавливает `sing-box` и `xray`, переводит якорь `vpnguard` на `/etc/pf.anchors/vpnguard-captive` (сохраняя `pfctl -E` токен и блокировку `GID 888/889/890`), восстанавливает DHCP DNS, записывает `pause_until` и случайный `pause_token` в `/var/run/vpnguard/` (`0644 root:wheel`), запуская ровно один `pause-watcher`.
-- `pause-watcher` проверяет дедлайн, детектирует сон через `(dt_wall - dt_mono) > 10.0` и опрашивает `captive.apple.com` через `http.client.HTTPConnection` (без прокси и редиректов, таймаут `2.5 с`, двойной `Success`). Перед возвратом `cmd_on()` проверяет совпадение `pause_token` под `acquire_state_lock()`. При включении защиты `_cmd_on_locked()` сбрасывает старые состояния PF (`pfctl -k`) по физическим IPv4/IPv6 адресам строго до запуска `xray`/`sing-box`.
+- `pause-watcher` проверяет дедлайн, детектирует сон через `(dt_wall - dt_mono) > 10.0` и опрашивает `captive.apple.com` через `http.client.HTTPConnection` (без прокси и редиректов, таймаут `2.5 с`, двойной `Success`). Перед возвратом `cmd_on()` проверяет совпадение `pause_token` под `acquire_state_lock()`; при сбое `cmd_on()` выполняет до 3 попыток с паузами вне лока (перечитывая `pause_token` и `pause_until`), при исчерпании попыток очищает состояние паузы, а в блоке `finally` снимает свой `pause_watcher.pid` под локом. При включении защиты `_cmd_on_locked()` сбрасывает старые состояния PF (`pfctl -k`) по физическим IPv4/IPv6 адресам строго до запуска `xray`/`sing-box`.
 - **Headless-демон `vpnguard-netwatch` (`com.vpnguard.netwatch`)**: бинарник на Swift (`Sources/VPNGuardNetWatch/main.swift`) с `SCDynamicStore` (`State:/Network/Global/IPv4`, `State:/Network/Global/DNS`) и `IORegisterForSystemPower` (немедленный `IOAllowPowerChange` на сон, синхронизация через `2.5 с` после пробуждения). Выполняет `dns-sync` и `server sync-pf` последовательно (single-flight, таймаут `15 с` с `proc.terminate()`) только при `desired_state == on` и отсутствии активной captive-паузы, с `5 с` cooldown для DNS-событий.
 
 ---
@@ -180,15 +182,15 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 ## 6. Сборка, самообновление и структура `VPNGuardApp`
 
 ### 6.1. Релизный пайплайн GitHub Releases и локальное обновление (`update.sh`)
-- **Единый источник версии**: файл `VERSION` (сейчас `3.0.1`) в корне репозитория считывается в `build_app.sh`, `update.sh` и `.github/workflows/release.yml`, записываясь в `CFBundleShortVersionString` до подписи бандла.
+- **Единый источник версии и сборки бэкенда**: файл `VERSION` (сейчас `3.0.1`) в корне репозитория считывается в `build_app.sh`, `update.sh` и `.github/workflows/release.yml` (CI падает при расхождении с тегом/`inputs.version`), записываясь в `CFBundleShortVersionString` до подписи бандла. Единый скрипт [scripts/backend-common.sh](scripts/backend-common.sh) отвечает за staging `Contents/Resources/backend/` и канонический расчёт `backend.sha256` (с исключением `__pycache__`, `*.pyc`, `vpnguard-xray`, `vpnguard-exec`) во всех 4 точках (`install.sh`, `update.sh`, `build_app.sh`, `release.yml`).
 - **GitHub Releases (`.github/workflows/release.yml` + `GitHubReleaseUpdater.swift`)**:
-  - При пуше тега `v*` CI (`macos-15`) устанавливает `sing-box` и `xray` через Homebrew, прогоняет Swift и оффлайн Python-тесты, собирает `VPNGuard.app`, упаковывает системный бэкенд (`src/`, `bin/` за вычетом 30 МБ `vpnguard-xray` и `bin/vpnguard-exec`, предсобранный `libexec/vpnguard-exec`, `install.sh`, `backend.sha256`) в `Contents/Resources/backend/`, пакует бандл через `ditto`, считает `.sha256` и подписывает архив приватным ключом **Ed25519** (`RELEASE_SIGNING_PRIVATE_KEY` → `.sig`).
+  - При пуше тега `v*` CI (`macos-15`) устанавливает `sing-box` и `xray` через Homebrew, прогоняет Swift и оффлайн Python-тесты (включая `test_vpnguard_core_dag.py`), собирает `VPNGuard.app`, упаковывает системный бэкенд (`src/`, `bin/` за вычетом 30 МБ `vpnguard-xray` и `bin/vpnguard-exec`, предсобранные `libexec/vpnguard-exec` и `libexec/vpnguard-netwatch`, `install.sh`, `scripts/backend-common.sh`, `backend.sha256`) в `Contents/Resources/backend/`, пакует бандл через `ditto`, считает `.sha256` и подписывает архив приватным ключом **Ed25519** (`RELEASE_SIGNING_PRIVATE_KEY` → `.sig`).
   - Приложение опрашивает `releases/latest` с `ETag` / `If-None-Match` (при `403` — `HEAD` redirect-фолбэк), проверяет Ed25519-подпись по вшитому публичному ключу, `SHA-256` и `codesign`, подготавливает staging на разделе `/Applications` и перезапускается через `nohup` (с логом в `~/Library/Logs/VPNGuard/github-update-relaunch.log`) без `open -n` и с таймаутом ожидания PID `10с`.
   - После запуска новой версии приложение сверяет встроенный `backend.sha256` с `/usr/local/etc/vpnguard/backend.sha256` и при расхождении предлагает обновить системный слой через Touch ID (`install.sh --backend-only`); в dev-режиме (при настроенном локальном `sourceRepoPath` с `update.sh`) эта проверка подавляется, чтобы не вызывать ложный индикатор после локального `./update.sh`.
 - **Локальное двухэтапное обновление (`update.sh`)**:
-  - `update.sh --check` выполняет `git fetch` с таймаутом `5с` (`GIT_TERMINAL_PROMPT=0`) и сравнивает `backend.sha256` и `frontend.sha256`.
-  - Сборка `.app` идёт от обычного пользователя в `/tmp`, `frontend.sha256`, `Resources/backend/` (без `vpnguard-xray` и `bin/vpnguard-exec`) и `xattr -cr` выполняются **до** `codesign --force --deep --sign -`.
-  - Elevation через Touch ID (`osascript`) вызывается только при изменении бэкенда (`install.sh --backend-only`), при этом `install.sh` и `uninstall.sh` определяют `TARGET_USER` через `stat -f '%Su' /dev/console`.
+  - `update.sh --check` выполняет `git fetch` с таймаутом `5с` (`GIT_TERMINAL_PROMPT=0`) и сравнивает `backend.sha256`, `frontend.sha256` и наличие `/usr/local/libexec/vpnguard-netwatch` + `/usr/local/etc/vpnguard/netwatch.sha256`.
+  - Сборка `.app` идёт от обычного пользователя в `/tmp`, `frontend.sha256`, `Resources/backend/` (без `vpnguard-xray` и `bin/vpnguard-exec`), `libexec/vpnguard-netwatch` и `xattr -cr` выполняются **до** `codesign --force --deep --sign -`. После `swift build` SHA-256 собранного `vpnguard-netwatch` сравнивается с `/usr/local/etc/vpnguard/netwatch.sha256` (вычисленным в `install.sh` до `codesign`), и при изменении поднимается `NEEDS_BACKEND_UPDATE=1`.
+  - Elevation через Touch ID (`osascript`) вызывается только при изменении бэкенда (`install.sh --backend-only`), при этом `install.sh` и `uninstall.sh` определяют `TARGET_USER` через `SUDO_USER` → `stat -f '%Su' /dev/console` → `id -un`.
 
 ### 6.2. Структура `app/VPNGuardApp`
 ```
@@ -210,29 +212,39 @@ app/VPNGuardApp/
 │       │   ├── DiagnosticsModels.swift  # DiagnosticsLogsSnapshot
 │       │   ├── RulesModels.swift
 │       │   ├── ServerModels.swift       # VlessPreviewParser, ServerPingResult, UpdateCheckResult
-│       │   ├── StatusModels.swift       # ProtectionState (+ .tunnelRecovering), SystemStatus (+ pauseUntil, conflict fields)
+│       │   ├── StatusModels.swift       # ProtectionState (+ .tunnelRecovering), SystemStatus (+ pauseUntil, netwatchActive, conflict fields)
+│       │   ├── TrafficAggregator.swift  # TrafficFilterRoute, GroupedTrafficEntry, TrafficAggregator
 │       │   └── TrafficModels.swift      # ClashConnection (+ ruleDisplay/dnsDisplay/chainsDisplay), ByteFormatter
 │       ├── Services/
 │       │   ├── AppDiscoveryService.swift
+│       │   ├── BrowserLauncherService.swift # Поиск Chromium-браузеров (синхронизирован с vpnguard-browser) и detached запуск
 │       │   ├── CLIExecutor.swift        # stdinData + конкурентный Pipe + немедленный возврат при timeout
 │       │   ├── GitHubReleaseUpdater.swift # Ed25519 + SHA-256 + ETag + backend.sha256 sync + nohup relaunch
+│       │   ├── LaunchAtLoginManager.swift # Единый LaunchAgent ~/Library/LaunchAgents/com.vpnguard.app.plist
+│       │   ├── LocalRepoUpdater.swift   # Запуск локального update.sh / --check
 │       │   ├── TrafficMonitorService.swift # WebSocket /connections & /traffic + connectionsVersion
-│       │   └── VPNGuardService.swift    # CLI wrapper, direct browser launcher, reusable URLSession 204 probe, update.sh
+│       │   └── VPNGuardService.swift    # CLI wrapper, локальные конфиги/интерфейсы, reusable URLSession 204 probe
+│       ├── Utilities/
+│       │   └── VGFormatters.swift       # Форматтеры PID/протоколов/байтов/времени/таймеров и ANSI-подсветка логов
 │       ├── ViewModels/
-│       │   └── VPNGuardViewModel.swift  # Параллельный старт, stateEpoch, UI NWPathMonitor, willSleep/didWake, failover
+│       │   ├── DiagnosticsController.swift    # Аудит, загрузка логов, генерация/копирование Markdown-отчёта
+│       │   ├── PauseSessionController.swift   # Captive Portal пауза, таймер и NSWorkspace willSleep/didWake
+│       │   ├── RulesStore.swift               # Правила приложений/доменов, валидация, 1-click upsert
+│       │   ├── ServerFailoverController.swift # Профили серверов, GID 890 ping, health-check и Auto-Failover
+│       │   └── VPNGuardViewModel.swift        # Главный фасад (stateEpoch, NWPathMonitor, проброс objectWillChange)
 │       └── Views/
 │           ├── Apps/ (AppPickerSheet.swift, AppsManagementView.swift — стабильный Binding по id + AppIconCache)
-│           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache, VGFormatters], ToastView.swift)
-│           ├── Dashboard/DashboardView.swift     # Статус изоляции, баннеры конфликтов (Happ/VPN/Proxy/FakeIP DNS) + --force
+│           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache], ToastView.swift)
+│           ├── Dashboard/DashboardView.swift     # Статус изоляции (+ NetWatch), баннеры конфликтов (Happ/VPN/Proxy/FakeIP DNS) + --force
 │           ├── Diagnostics/DiagnosticsView.swift # 15-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
 │           ├── MenuBar/MenuBarExtraView.swift    # Компактный поповер (316 pt): статус, SakugaToggle, сервер/Exit IP, inline-переключение
-│           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
+│           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress, SakugaCompactSpinner], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
-│           ├── Traffic/TrafficMonitorView.swift  # Кешированная группировка, ViewThatFits, Live Runtime Inspector (keyboard/VoiceOver), 1-click rules
+│           ├── Traffic/ (TrafficMonitorView.swift, TrafficConnectionRows.swift, TrafficInspectorSheet.swift, TrafficRouteControls.swift)
 │           ├── Websites/WebsitesManagementView.swift # Стабильный Binding по id + адаптивный LazyVGrid пресетов
 │           └── MainContainerView.swift           # Нативный List(selection:) Sidebar + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
 └── Tests/VPNGuardAppTests/
-    └── VPNGuardAppTests.swift                # Unit-тесты (AuditStatus, Explain chain, tunnelRecovering, SakugaSpring, Ed25519, WCAG, popover safePoint)
+    └── VPNGuardAppTests.swift                # 23 unit-теста (AuditStatus, netwatchActive, TrafficAggregator, DomainControllers + objectWillChange, SakugaSpring, Ed25519, WCAG)
 ```
 
 ---
@@ -242,7 +254,7 @@ app/VPNGuardApp/
 | Компонент / Файл | Системный путь | Владелец и права | Назначение |
 |---|---|---|---|
 | Исполняемый CLI | `/usr/local/bin/vpnguard` | `root:wheel 755` | Главный CLI вход |
-| Код CLI (установленный) | `/usr/local/share/vpnguard/src/vpnguard.py` | `root:wheel 755` | Привилегированная копия CLI |
+| Код CLI (установленный) | `/usr/local/share/vpnguard/src/` (`vpnguard.py` + `vpnguard_core/`) | `root:wheel` (`755` каталоги/скрипты, `644` `.py`) | Привилегированная копия CLI (`python3 -sB`) |
 | C Setuid Helper | `/usr/local/bin/vpnguard-exec` | `root:admin 4750` | Setuid песочница GID `888` |
 | Браузерный wrapper | `/usr/local/bin/vpnguard-browser` | `root:wheel 755` | Изолированный Chromium |
 | Профиль браузера | `/var/db/vpnguard/browser-profile` | `root:vpnguard 770` | Изолированный `--user-data-dir` |
@@ -262,7 +274,8 @@ app/VPNGuardApp/
 | Метаданные сервера | `/usr/local/etc/vpnguard/active_server.json` | `root:wheel 644` | Не-секретное имя/ID/хост |
 | Бэкап системного DNS | `/usr/local/etc/vpnguard/dns_backup.json` | `root:wheel 644` | Исходные DNS до `vpnguard on` |
 | Динамические правила | `/usr/local/etc/vpnguard/rules.json` | `root:wheel 644` | Правила приложений/доменов |
-| Хеш бэкенда | `/usr/local/etc/vpnguard/backend.sha256` | `root:wheel 644` | Эталон для `update.sh` |
+| Хеш бэкенда | `/usr/local/etc/vpnguard/backend.sha256` | `root:wheel 644` | Эталон для `update.sh` и `GitHubReleaseUpdater` |
+| Хеш NetWatch | `/usr/local/etc/vpnguard/netwatch.sha256` | `root:wheel 644` | Эталон `vpnguard-netwatch` (до `codesign`) для `update.sh` |
 | Блокировка мутаций | `/var/run/vpnguard/state.lock` | `root:wheel 644` | Межпроцессный `flock` состояния CLI |
 | Токен reference-count PF | `/var/run/vpnguard/pf.token` | `root:wheel 600` | Токен `pfctl -E` для корректного `-X` |
 | Таймер паузы Wi-Fi | `/var/run/vpnguard/pause_until` | `root:wheel 644` | Unix-timestamp окончания паузы |

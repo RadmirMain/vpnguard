@@ -96,7 +96,8 @@ public struct DashboardView: View {
                                         ("Статус PF", vm.status.pfEnabled ? "Включён" : "Отключён"),
                                         ("Правил в анкоре", "\(vm.status.pfRulesCount)"),
                                         ("Заблокировано", "\(vm.status.pfBlockedPackets) пак."),
-                                        ("Изоляция", "Dual-GID 889 / 890")
+                                        ("Изоляция", "Dual-GID 889 / 890"),
+                                        ("NetWatch", vm.status.netwatchActive == true ? "Активен" : (vm.status.netwatchActive == false ? "Остановлен" : "—"))
                                     ]
                                 )
 
@@ -325,7 +326,7 @@ public struct DashboardView: View {
                             .monospacedDigit()
                             .foregroundStyle(report.passed ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusWarning)
                     } else {
-                        Text("14-точечная проверка PF, GID 888/889/890, DNS, utun99 и просмотр логов")
+                        Text("15-точечная проверка PF, GID 888/889/890, DNS, utun99 и просмотр логов")
                             .font(VGTokens.Typography.body)
                             .foregroundStyle(VGTokens.Colors.textSecondary)
                     }
