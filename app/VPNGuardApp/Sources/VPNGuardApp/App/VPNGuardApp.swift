@@ -42,6 +42,7 @@ public struct VPNGuardApp: App {
         Window("VPNGuard Control Center", id: "control-center") {
             MainContainerView(vm: vm)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 860, height: 580)
         .commands {
             CommandGroup(replacing: .textEditing) {

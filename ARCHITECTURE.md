@@ -242,7 +242,7 @@ app/VPNGuardApp/
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
 │           ├── Traffic/ (TrafficMonitorView.swift, TrafficConnectionRows.swift, TrafficInspectorSheet.swift, TrafficRouteControls.swift)
 │           ├── Websites/WebsitesManagementView.swift # Стабильный Binding по id + адаптивный LazyVGrid пресетов
-│           └── MainContainerView.swift           # Нативный List(selection:) Sidebar + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
+│           └── MainContainerView.swift           # Бесшовный hiddenTitleBar + кастомный Sakuga-сайдбар (SakugaSidebarItem) + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
 └── Tests/VPNGuardAppTests/
     └── VPNGuardAppTests.swift                # 23 unit-теста (AuditStatus, netwatchActive, TrafficAggregator, DomainControllers + objectWillChange, SakugaSpring, Ed25519, WCAG)
 ```
