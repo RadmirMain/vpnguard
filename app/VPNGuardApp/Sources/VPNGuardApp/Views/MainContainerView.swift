@@ -119,7 +119,7 @@ public struct MainContainerView: View {
                         label: "Тихий режим",
                         lightMode: true
                     )
-                    .help("Отключить частицы и манга-надписи, оставив бумажный стиль и мягкие пружины")
+                    .help("Отключить анимационные эффекты и манга-надписи")
 
                     let hasUpdate = releaseUpdater.isUpdateAvailable || releaseUpdater.backendSyncNeeded || (vm.updateCheckResult?.updateAvailable == true)
                     Button {
@@ -169,7 +169,7 @@ public struct MainContainerView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(VGTheme.backgroundContent)
+                .background(VGTokens.Colors.backgroundContent)
 
                 // Floating Toast (offset above VGUnsavedChangesBar when visible)
                 if let toast = vm.toastMessage {
@@ -231,7 +231,7 @@ private struct AppUpdateSheetView: View {
                 }
                 Spacer()
             }
-            .padding(VGTheme.sheetPadding)
+            .padding(VGTokens.Spacing.sheetPadding)
 
             Divider().opacity(0.6)
 
@@ -339,7 +339,7 @@ private struct AppUpdateSheetView: View {
                     )
                 }
             }
-            .padding(VGTheme.sheetPadding)
+            .padding(VGTokens.Spacing.sheetPadding)
 
             Divider().opacity(0.6)
 
@@ -396,7 +396,7 @@ private struct AppUpdateSheetView: View {
                     .disabled(vm.isUpdatingApp)
                 }
             }
-            .padding(VGTheme.sheetPadding)
+            .padding(VGTokens.Spacing.sheetPadding)
         }
         .frame(width: 580)
         .background(SakugaTheme.background)
@@ -414,12 +414,12 @@ private struct AppUpdateSheetView: View {
         let fetchFailed = check?.fetchFailed == true
         return VGCard(
             padding: 14,
-            accentBorder: hasUpdates ? VGTheme.accentPrimary.opacity(0.55) : nil
+            accentBorder: hasUpdates ? VGTokens.Colors.accentPrimary.opacity(0.55) : nil
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Image(systemName: hasUpdates ? "arrow.triangle.2.circlepath.circle.fill" : (fetchFailed ? "exclamationmark.triangle.fill" : "checkmark.seal.fill"))
-                        .foregroundStyle(hasUpdates ? VGTheme.accentPrimary : (fetchFailed ? VGTheme.statusWarning : VGTheme.statusProtected))
+                        .foregroundStyle(hasUpdates ? VGTokens.Colors.accentPrimary : (fetchFailed ? VGTokens.Colors.statusWarning : VGTokens.Colors.statusProtected))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hasUpdates ? "Доступно локальное обновление" : (fetchFailed ? "Не удалось проверить origin (git fetch)" : "Локальная сборка актуальна"))
@@ -449,9 +449,9 @@ private struct AppUpdateSheetView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
+                        RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
                             .strokeBorder(SakugaTheme.ink.opacity(0.35), lineWidth: 1.2)
                     )
 
@@ -517,19 +517,16 @@ private struct AppUpdateSheetView: View {
     private var gitHubReleaseCard: some View {
         VGCard(
             padding: 14,
-            accentBorder: releaseUpdater.isUpdateAvailable ? VGTheme.accentPrimary.opacity(0.55) : nil
+            accentBorder: releaseUpdater.isUpdateAvailable ? VGTokens.Colors.accentPrimary.opacity(0.55) : nil
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     switch releaseUpdater.status {
                     case .idle, .checking:
-                        ProgressView().controlSize(.small)
-                        Text("Проверка релизов на GitHub…")
-                            .font(VGTokens.Typography.captionEmphasis)
-                            .foregroundStyle(VGTokens.Colors.textSecondary)
+                        SakugaProgress(label: "Проверка релизов на GitHub…")
                     case .upToDate(let current, let latest):
                         Image(systemName: "checkmark.seal.fill")
-                            .foregroundStyle(VGTheme.statusProtected)
+                            .foregroundStyle(VGTokens.Colors.statusProtected)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Установлена актуальная версия (\(current))")
@@ -541,7 +538,7 @@ private struct AppUpdateSheetView: View {
                         }
                     case .updateAvailable(let release):
                         Image(systemName: "arrow.down.app.fill")
-                            .foregroundStyle(VGTheme.accentPrimary)
+                            .foregroundStyle(VGTokens.Colors.accentPrimary)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Доступен новый релиз VPNGuard v\(release.cleanVersion)")
@@ -565,7 +562,7 @@ private struct AppUpdateSheetView: View {
                         }
                     case .error(let msg):
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(VGTheme.statusWarning)
+                            .foregroundStyle(VGTokens.Colors.statusWarning)
                             .accessibilityHidden(true)
                         Text(msg)
                             .font(VGTokens.Typography.captionEmphasis)
@@ -575,20 +572,17 @@ private struct AppUpdateSheetView: View {
                 }
 
                 if releaseUpdater.installStage != .idle {
-                    HStack(spacing: 8) {
-                        if case .failed = releaseUpdater.installStage {
+                    if case .failed = releaseUpdater.installStage {
+                        HStack(spacing: 8) {
                             Image(systemName: "xmark.octagon.fill")
-                                .foregroundStyle(VGTheme.statusDanger)
+                                .foregroundStyle(VGTokens.Colors.statusDanger)
                                 .accessibilityHidden(true)
-                        } else {
-                            ProgressView().controlSize(.small)
+                            Text(releaseUpdater.installStage.description)
+                                .font(VGTokens.Typography.captionEmphasis)
+                                .foregroundStyle(VGTokens.Colors.statusDanger)
                         }
-                        Text(releaseUpdater.installStage.description)
-                            .font(VGTokens.Typography.captionEmphasis)
-                            .foregroundStyle({
-                                if case .failed = releaseUpdater.installStage { return VGTheme.statusDanger }
-                                return VGTokens.Colors.textPrimary
-                            }())
+                    } else {
+                        SakugaProgress(label: releaseUpdater.installStage.description)
                     }
                 }
             }

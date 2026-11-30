@@ -92,11 +92,11 @@ public struct DiagnosticsView: View {
             if selectedTab == .audit {
                 ScrollView {
                     auditSection
-                        .padding(VGTheme.pagePadding)
+                        .padding(VGTokens.Spacing.pagePadding)
                 }
             } else {
                 logsSection
-                    .padding(VGTheme.pagePadding)
+                    .padding(VGTokens.Spacing.pagePadding)
             }
         }
         .onAppear {
@@ -155,16 +155,16 @@ public struct DiagnosticsView: View {
                 if currentSessionHoldsGid888() {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.octagon.fill")
-                            .foregroundStyle(VGTheme.statusDanger)
+                            .foregroundStyle(VGTokens.Colors.statusDanger)
                             .accessibilityHidden(true)
                         Text("Текущая пользовательская сессия всё ещё содержит GID 888 (vpnguard). Выйдите из системы или перезагрузите Mac для полной изоляции профиля браузера.")
                             .font(VGTokens.Typography.captionEmphasis)
-                            .foregroundStyle(VGTheme.statusDanger)
+                            .foregroundStyle(VGTokens.Colors.statusDanger)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                     }
                     .padding(10)
-                    .background(VGTheme.statusDanger.opacity(0.10), in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(VGTokens.Colors.statusDanger.opacity(0.10), in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                 }
 
                 if let report = vm.auditReport {
@@ -172,8 +172,8 @@ public struct DiagnosticsView: View {
 
                     HStack(spacing: 8) {
                         let summaryColor: Color = report.passed
-                            ? VGTheme.statusProtected
-                            : (report.failedCount > 0 ? VGTheme.statusDanger : VGTheme.statusWarning)
+                            ? VGTokens.Colors.statusProtected
+                            : (report.failedCount > 0 ? VGTokens.Colors.statusDanger : VGTokens.Colors.statusWarning)
                         Image(systemName: report.passed ? "checkmark.circle.fill" : (report.failedCount > 0 ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"))
                             .foregroundStyle(summaryColor)
                             .accessibilityHidden(true)
@@ -209,7 +209,7 @@ public struct DiagnosticsView: View {
                                 )
                             }
                             .padding(10)
-                            .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                            .background(VGTokens.Colors.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                         }
                     }
                 } else if !vm.isRunningAudit {
@@ -223,7 +223,7 @@ public struct DiagnosticsView: View {
                         Spacer()
                     }
                     .padding(10)
-                    .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(VGTokens.Colors.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                 }
             }
         }
@@ -250,10 +250,10 @@ public struct DiagnosticsView: View {
                 )
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                .background(VGTokens.Colors.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                        .strokeBorder(VGTheme.borderSubtle, lineWidth: 1.2)
+                    RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
+                        .strokeBorder(VGTokens.Colors.borderSubtle, lineWidth: 1.2)
                 )
             }
 
@@ -331,14 +331,12 @@ public struct DiagnosticsView: View {
                             .frame(minWidth: 160, maxWidth: 220)
                     }
 
-                    HStack(spacing: VGTokens.Spacing.inlineGap) {
-                        Picker("Источник логов", selection: $selectedSource) {
-                            ForEach(LogSource.allCases) { src in
-                                Text(src.rawValue).tag(src)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
+                    VStack(alignment: .leading, spacing: VGTokens.Spacing.inlineGap) {
+                        SakugaTabs(
+                            items: LogSource.allCases.map { SakugaTabItem(id: $0, title: $0.rawValue) },
+                            selection: $selectedSource,
+                            compact: true
+                        )
                         .fixedSize()
 
                         VGSearchField("Фильтр строк…", text: $logSearchQuery)
@@ -365,10 +363,10 @@ public struct DiagnosticsView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                .background(VGTokens.Colors.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                        .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
+                        .strokeBorder(VGTokens.Colors.borderSubtle, lineWidth: 0.75)
                 )
 
                 HStack {
@@ -380,10 +378,10 @@ public struct DiagnosticsView: View {
                     )
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(VGTokens.Colors.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                            .strokeBorder(VGTheme.borderSubtle, lineWidth: 0.75)
+                        RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
+                            .strokeBorder(VGTokens.Colors.borderSubtle, lineWidth: 0.75)
                     )
                 }
             }
@@ -418,10 +416,10 @@ public struct DiagnosticsView: View {
 
     private func auditColor(for status: AuditStatus) -> Color {
         switch status {
-        case .pass: return VGTheme.statusProtected
-        case .degraded: return VGTheme.statusWarning
+        case .pass: return VGTokens.Colors.statusProtected
+        case .degraded: return VGTokens.Colors.statusWarning
         case .unknown: return .secondary
-        case .fail: return VGTheme.statusDanger
+        case .fail: return VGTokens.Colors.statusDanger
         }
     }
 

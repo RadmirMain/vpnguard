@@ -9,27 +9,19 @@ public struct DashboardView: View {
                 title: "Обзор",
                 subtitle: "Состояние изоляции трафика, демонов и проверка утечек"
             ) {
-                HStack(spacing: VGTokens.Spacing.inlineGap) {
-                    SakugaButton("Обновить", systemImage: "arrow.clockwise", variant: .secondary, impact: .medium) {
-                        Task { await vm.refreshStatus(fast: false) }
-                    }
-                    .help("Обновить статус и внешний IP")
-
-                    SakugaButton(
-                        vm.isKillSwitchArmed ? "Отключить" : "Включить",
-                        systemImage: "power",
-                        variant: vm.isKillSwitchArmed ? .danger : .protected,
-                        impact: .high,
-                        isLoading: vm.isTogglingPower
-                    ) {
-                        Task { await vm.toggleProtection() }
-                    }
-                    .disabled(vm.isTogglingPower)
+                Button {
+                    Task { await vm.refreshStatus(fast: false) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(VGTokens.Typography.iconMedium)
                 }
+                .buttonStyle(VGIconButtonStyle())
+                .help("Обновить статус и внешний IP")
+                .accessibilityLabel("Обновить статус и внешний IP")
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: VGTheme.sectionSpacing) {
+                VStack(alignment: .leading, spacing: VGTokens.Spacing.sectionGap) {
                     heroStatusCard
 
                     if let conflictMsg = vm.status.conflictSummary {
@@ -68,7 +60,7 @@ public struct DashboardView: View {
                                     subtitle: "VLESS XHTTP • GID 889",
                                     isRunning: vm.status.xrayRunning.running,
                                     icon: "bolt.shield",
-                                    iconTint: VGTheme.accentPrimary,
+                                    iconTint: VGTokens.Colors.accentPrimary,
                                     details: [
                                         ("PID", VGFormatters.formatPID(vm.status.xrayRunning.pid)),
                                         ("Пользователь", vm.status.xrayRunning.user ?? "_vpnguard_proxy"),
@@ -83,7 +75,7 @@ public struct DashboardView: View {
                                     subtitle: "TUN gVisor • GID 890",
                                     isRunning: vm.status.singboxRunning.running,
                                     icon: "network.badge.shield.half.filled",
-                                    iconTint: VGTheme.accentPrimary,
+                                    iconTint: VGTokens.Colors.accentPrimary,
                                     details: [
                                         ("PID", VGFormatters.formatPID(vm.status.singboxRunning.pid)),
                                         ("Интерфейс", vm.status.utunInterface ?? "utun99"),
@@ -99,7 +91,7 @@ public struct DashboardView: View {
                                     subtitle: "XNU Packet Filter Fail-Closed",
                                     isRunning: vm.status.pfEnabled,
                                     icon: "lock.shield",
-                                    iconTint: vm.status.pfEnabled ? VGTheme.statusProtected : VGTheme.statusDanger,
+                                    iconTint: vm.status.pfEnabled ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusDanger,
                                     details: [
                                         ("Статус PF", vm.status.pfEnabled ? "Включён" : "Отключён"),
                                         ("Правил в анкоре", "\(vm.status.pfRulesCount)"),
@@ -113,7 +105,7 @@ public struct DashboardView: View {
                                     subtitle: "Egress & DNS Posture",
                                     isRunning: vm.isProtectionActive && vm.status.exitIp != nil,
                                     icon: "globe.americas.fill",
-                                    iconTint: VGTheme.statusProtected,
+                                    iconTint: VGTokens.Colors.statusProtected,
                                     details: [
                                         ("Выходной IP", vm.status.exitIp ?? "—"),
                                         ("Локация", vm.status.exitLocation ?? "—"),
@@ -127,7 +119,7 @@ public struct DashboardView: View {
 
                     auditSection
                 }
-                .padding(VGTheme.pagePadding)
+                .padding(VGTokens.Spacing.pagePadding)
             }
         }
     }
@@ -163,11 +155,12 @@ public struct DashboardView: View {
                                 tone: vm.isProtectionActive ? .protected : .warning,
                                 showDot: true
                             )
+                            .help("Технические детали: Dual-GID изоляция (888 / 889 / 890) и PF Kill-Switch")
                         }
 
                         Text(
                             vm.isProtectionActive
-                                ? "Трафик изолирован в Dual-GID туннеле. Защита от утечек и мигания включена."
+                                ? "Весь трафик и DNS идут через защищённый туннель"
                                 : (vm.isTunnelRecovering
                                     ? "PF Kill-Switch активен — туннель восстанавливается. Прямые утечки заблокированы."
                                     : "Сетевой фильтр деактивирован. Прямой доступ разрешён (режим Captive Portal).")
@@ -191,7 +184,7 @@ public struct DashboardView: View {
                 }
 
                 if vm.isTogglingPower {
-                    SakugaProgress(label: vm.isKillSwitchArmed ? "Деактивация туннеля…" : "Запуск Dual-GID туннеля…")
+                    SakugaProgress(label: vm.protectionState == .turningOff ? "Деактивация туннеля…" : "Запуск туннеля…")
                 }
 
                 Divider().opacity(0.5)
@@ -216,16 +209,6 @@ public struct DashboardView: View {
                             }
                         }
 
-                        Divider().frame(height: 22).opacity(0.5)
-
-                        summaryMetric(
-                            label: "PF Kill-Switch",
-                            value: vm.status.pfEnabled
-                                ? "Активен (\(vm.status.pfBlockedPackets) блок.)"
-                                : "Выключен",
-                            monospaced: true
-                        )
-
                         Spacer()
                     }
 
@@ -244,13 +227,6 @@ public struct DashboardView: View {
                                 VGCopyButton(ip, helpText: "Скопировать выходной IP")
                             }
                         }
-                        summaryMetric(
-                            label: "PF Kill-Switch",
-                            value: vm.status.pfEnabled
-                                ? "Активен (\(vm.status.pfBlockedPackets) блок.)"
-                                : "Выключен",
-                            monospaced: true
-                        )
                     }
                 }
             }

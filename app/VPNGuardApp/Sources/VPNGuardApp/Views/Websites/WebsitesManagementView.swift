@@ -122,7 +122,7 @@ public struct WebsitesManagementView: View {
                     }
                 }
             }
-            .padding(.horizontal, VGTheme.pagePadding)
+            .padding(.horizontal, VGTokens.Spacing.pagePadding)
             .padding(.vertical, 14)
 
             Divider().opacity(0.5)
@@ -150,7 +150,7 @@ public struct WebsitesManagementView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, VGTheme.pagePadding)
+                    .padding(.horizontal, VGTokens.Spacing.pagePadding)
                     .padding(.vertical, 14)
                 }
             }
@@ -241,7 +241,7 @@ private struct DomainRuleRow: View {
         HStack(spacing: 12) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous)
+                    RoundedRectangle(cornerRadius: VGTokens.Radius.badge, style: .continuous)
                         .fill(actionColor.opacity(0.14))
                         .frame(width: 28, height: 28)
                     Image(systemName: actionIcon)
@@ -290,14 +290,14 @@ private struct DomainRuleRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .vgHoverRow(cornerRadius: VGTheme.radiusControl)
+        .vgHoverRow(cornerRadius: VGTokens.Radius.control)
     }
 
     private var actionColor: Color {
         switch rule.action {
-        case .proxy: return VGTheme.accentPrimary
-        case .direct: return VGTheme.statusProtected
-        case .block: return VGTheme.statusDanger
+        case .proxy: return VGTokens.Colors.accentPrimary
+        case .direct: return VGTokens.Colors.statusProtected
+        case .block: return VGTokens.Colors.statusDanger
         }
     }
 

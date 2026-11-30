@@ -75,7 +75,7 @@ public struct SakugaButton: View {
         if isInverted { return SakugaTheme.card }
         switch variant {
         case .primary, .secondary: return SakugaTheme.ink
-        case .protected, .danger: return .white
+        case .protected, .danger: return VGTokens.Colors.textOnAccent
         }
     }
 
@@ -99,12 +99,14 @@ public struct SakugaButton: View {
                         .tint(labelColor)
                 } else if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: compact ? 11.5 : 13, weight: .bold))
+                        .font(compact ? VGTokens.Typography.buttonIconCompact : VGTokens.Typography.buttonIcon)
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.system(size: compact ? 12 : 13, weight: .heavy, design: .rounded))
+                    .font(compact ? VGTokens.Typography.buttonLabelCompact : VGTokens.Typography.buttonLabel)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(labelColor)
             .padding(.horizontal, compact ? 11 : 16)
@@ -598,8 +600,12 @@ public struct SakugaTabs<ID: Hashable>: View {
                     }
                 } label: {
                     Text(item.title)
-                        .font(.system(size: compact ? 11.5 : 12.5, weight: isSelected ? .heavy : .semibold, design: .rounded))
+                        .font(compact
+                            ? (isSelected ? VGTokens.Typography.tabLabelCompactSelected : VGTokens.Typography.tabLabelCompact)
+                            : (isSelected ? VGTokens.Typography.tabLabelSelected : VGTokens.Typography.tabLabel))
                         .foregroundStyle(isSelected ? SakugaTheme.ink : SakugaTheme.dim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .padding(.horizontal, compact ? 10 : 14)
                         .padding(.vertical, compact ? 5 : 7)
                         .offset(y: isSelected ? -1.5 : 0)
@@ -671,13 +677,15 @@ public struct SakugaProgress: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(label)
-                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .font(VGTokens.Typography.progressLabel)
                         .foregroundStyle(SakugaTheme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     Spacer()
                     if let progress {
                         Text("\(Int(progress * 100))%")
-                            .font(.system(size: 11.5, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(SakugaTheme.accentFill)
+                            .font(VGTokens.Typography.progressPercent)
+                            .foregroundStyle(SakugaTheme.accentText)
                     }
                 }
 
@@ -697,11 +705,11 @@ public struct SakugaProgress: View {
                                 // Comic specular highlight
                                 HStack(spacing: 4) {
                                     RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.white.opacity(0.9))
+                                        .fill(VGTokens.Colors.textOnAccent.opacity(0.9))
                                         .frame(width: 9, height: 5)
                                         .rotationEffect(.degrees(-20))
                                     RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.white.opacity(0.9))
+                                        .fill(VGTokens.Colors.textOnAccent.opacity(0.9))
                                         .frame(width: 5, height: 5)
                                         .rotationEffect(.degrees(-20))
                                 }

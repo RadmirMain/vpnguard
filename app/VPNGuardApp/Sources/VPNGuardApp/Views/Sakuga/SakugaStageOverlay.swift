@@ -24,13 +24,12 @@ public struct SakugaStageContainer<Content: View>: View {
     }
 
     public var body: some View {
-        ZStack {
-            content
-                .environment(\.sakugaFX, holder.engine)
-
-            SakugaCanvasLayer(engine: holder.engine)
-        }
-        .coordinateSpace(name: "sakugaStage")
+        content
+            .environment(\.sakugaFX, holder.engine)
+            .overlay {
+                SakugaCanvasLayer(engine: holder.engine)
+            }
+            .coordinateSpace(name: "sakugaStage")
         .onAppear {
             holder.engine.isCalm = quietMode || reduceMotion
         }

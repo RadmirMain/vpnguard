@@ -23,13 +23,13 @@ public struct ToastView: View {
                     .overlay(Circle().strokeBorder(SakugaTheme.ink, lineWidth: 1.8))
 
                 Image(systemName: isError ? "exclamationmark" : "checkmark")
-                    .foregroundStyle(.white)
-                    .font(.system(size: 11, weight: .black))
+                    .foregroundStyle(VGTokens.Colors.textOnAccent)
+                    .font(VGTokens.Typography.toastIcon)
                     .accessibilityHidden(true)
             }
 
             Text(message)
-                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                .font(VGTokens.Typography.toastTitle)
                 .foregroundStyle(SakugaTheme.ink)
                 .lineLimit(2)
         }

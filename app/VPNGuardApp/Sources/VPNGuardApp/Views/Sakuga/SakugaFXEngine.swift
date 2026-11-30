@@ -46,13 +46,23 @@ public final class SakugaFXEngine: ObservableObject {
     private var scaleFactor: Double { isPopover ? 0.62 : 1.0 }
 
     /// Clamps an effect origin inside the stage with safe margin so popover edges don't slice bursts.
-    private func safePoint(_ pt: CGPoint, margin: CGFloat = 24) -> CGPoint {
-        guard stageSize.width > margin * 2, stageSize.height > margin * 2 else { return pt }
+    func safePoint(_ pt: CGPoint, margin: CGFloat = 24) -> CGPoint {
         let m = isPopover ? max(margin, 44) : margin
+        guard stageSize.width > m * 2, stageSize.height > m * 2 else { return pt }
         return CGPoint(
             x: min(stageSize.width - m, max(m, pt.x)),
             y: min(stageSize.height - m, max(m, pt.y))
         )
+    }
+
+    private func clampX(_ x: Double, padding: Double = 16) -> Double {
+        guard isPopover, stageSize.width > padding * 2 else { return x }
+        return min(Double(stageSize.width) - padding, max(padding, x))
+    }
+
+    private func clampY(_ y: Double, padding: Double = 18) -> Double {
+        guard isPopover, stageSize.height > padding * 2 else { return y }
+        return min(Double(stageSize.height) - padding, max(padding, y))
     }
 
     public func updateStageSize(_ size: CGSize) {
@@ -511,36 +521,37 @@ public final class SakugaFXEngine: ObservableObject {
     /// Tier 1: High Impact (VPN Connect/Disconnect, Kill-Switch, Diagnostics Pass, Update Apply).
     public func triggerHighImpact(rect: CGRect, word: SakugaWord = .don) {
         guard !isCalm else { return }
-        let c = safePoint(CGPoint(x: rect.midX, y: rect.midY), margin: isPopover ? 54 : 36)
+        let c = safePoint(CGPoint(x: rect.midX, y: rect.midY), margin: isPopover ? 44 : 36)
         let hw = Double(rect.width) / 2.0
 
-        burst(x: c.x, y: c.y, r: 92, spikes: 17, life: 0.48)
-        shards(x: c.x, y: c.y, n: 10, speed: 240, size: 8, life: 0.9, arc: SakugaMath.tau, grav: 300)
+        burst(x: c.x, y: c.y, r: isPopover ? 48 : 92, spikes: 17, life: 0.48)
+        shards(x: c.x, y: c.y, n: 10, speed: isPopover ? 190 : 240, size: 8, life: 0.9, arc: SakugaMath.tau, grav: 300)
 
         for (dx, dy) in [(-1.0, -0.5), (1.0, -1.0), (-1.0, 0.9), (1.0, 1.0)] {
             puff(
-                x: c.x + dx * (hw * scaleFactor + 6),
+                x: clampX(c.x + dx * (hw * scaleFactor + 6), padding: 24),
                 y: c.y + dy * 22 * scaleFactor,
                 n: 5,
                 size: SakugaMath.rnd(10, 14),
-                vx: dx * 42,
+                vx: dx * (isPopover ? 28 : 42),
                 vy: dy * 26 - 6,
                 life: SakugaMath.rnd(0.7, 1.0)
             )
         }
 
-        let wordY = isPopover ? min(c.y - 34, max(28, c.y - 42)) : (c.y - 68)
-        sfx(word, x: c.x + 8, y: wordY, size: isPopover ? 115 : 164, rot: -0.12, life: 1.0)
-        ticks(x: c.x - 76 * scaleFactor, y: c.y - 52 * scaleFactor, n: 2, r: 4, len: 20, dir: -2.4, life: 0.45)
-        ticks(x: c.x + 86 * scaleFactor, y: c.y - 46 * scaleFactor, n: 2, r: 4, len: 20, dir: -0.7, life: 0.45)
+        let wordY = isPopover ? clampY(c.y - 26, padding: 26) : (c.y - 68)
+        sfx(word, x: clampX(c.x + 8, padding: 52), y: wordY, size: isPopover ? 105 : 164, rot: -0.12, life: 1.0)
+        ticks(x: clampX(c.x - 76 * scaleFactor), y: clampY(c.y - 52 * scaleFactor), n: 2, r: 4, len: 20, dir: -2.4, life: 0.45)
+        ticks(x: clampX(c.x + 86 * scaleFactor), y: clampY(c.y - 46 * scaleFactor), n: 2, r: 4, len: 20, dir: -0.7, life: 0.45)
 
         later(ms: 200) { [weak self] in
             guard let self else { return }
-            self.wob(x: c.x - hw * self.scaleFactor - 8, y: c.y, dir: -1)
-            self.wob(x: c.x + hw * self.scaleFactor + 8, y: c.y, dir: 1)
-            self.donut(x: c.x + 6, y: c.y - 36 * self.scaleFactor, r: 26, vx: 20, vy: -46, life: 1.15)
+            self.wob(x: self.clampX(c.x - hw * self.scaleFactor - 8), y: c.y, dir: -1)
+            self.wob(x: self.clampX(c.x + hw * self.scaleFactor + 8), y: c.y, dir: 1)
+            self.donut(x: self.clampX(c.x + 6, padding: 28), y: self.clampY(c.y - 36 * self.scaleFactor, padding: 24), r: 26, vx: 20, vy: -46, life: 1.15)
             self.later(ms: 90) { [weak self] in
-                self?.donut(x: c.x + 44 * (self?.scaleFactor ?? 1), y: c.y - 42 * (self?.scaleFactor ?? 1), r: 16, vx: 30, vy: -34, life: 1.0)
+                guard let self else { return }
+                self.donut(x: self.clampX(c.x + 44 * self.scaleFactor, padding: 28), y: self.clampY(c.y - 42 * self.scaleFactor, padding: 24), r: 16, vx: 30, vy: -34, life: 1.0)
             }
         }
     }

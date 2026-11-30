@@ -1,42 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Theme Tokens (Compatibility Proxy -> VGTokens)
-/// Compatibility proxy over `VGTokens` so existing views automatically inherit
-/// adaptive Light/Dark Aqua colors and unified spacing/radius tokens.
-public enum VGTheme {
-    // MARK: Adaptive Surfaces
-    public static var backgroundContent: Color { VGTokens.Colors.backgroundContent }
-    public static var surfaceLevel1: Color { VGTokens.Colors.surfaceLevel1 }
-    public static var surfaceLevel2: Color { VGTokens.Colors.surfaceLevel2 }
-    public static var surfaceHover: Color { VGTokens.Colors.surfaceHover }
-    public static var sidebarSelection: Color { VGTokens.Colors.sidebarSelection }
-    public static var borderSubtle: Color { VGTokens.Colors.borderSubtle }
-
-    // MARK: Semantic Colors
-    /// Muted emerald for active protection, PASS, Direct
-    public static var statusProtected: Color { VGTokens.Colors.statusProtected }
-    /// High-contrast emerald fill for buttons with white foreground text
-    public static var statusProtectedFill: Color { VGTokens.Colors.statusProtectedFill }
-    /// Amber for pauses, warnings, Touch ID prompts
-    public static var statusWarning: Color { VGTokens.Colors.statusWarning }
-    /// Muted red for disconnect, block, FAIL, delete
-    public static var statusDanger: Color { VGTokens.Colors.statusDanger }
-    /// Primary accent for primary CTAs and interactive controls
-    public static var accentPrimary: Color { VGTokens.Colors.accentPrimary }
-
-    // MARK: Radii
-    public static var radiusCard: CGFloat { VGTokens.Radius.card }
-    public static var radiusControl: CGFloat { VGTokens.Radius.control }
-    public static var radiusBadge: CGFloat { VGTokens.Radius.badge }
-
-    // MARK: Spacing
-    public static var pagePadding: CGFloat { VGTokens.Spacing.pagePadding }
-    public static var sheetPadding: CGFloat { VGTokens.Spacing.sheetPadding }
-    public static var cardPadding: CGFloat { VGTokens.Spacing.cardPadding }
-    public static var sectionSpacing: CGFloat { VGTokens.Spacing.sectionGap }
-}
-
 // MARK: - Formatters & Sanitizers
 public enum VGFormatters {
     public static func formatPID(_ pid: Int?) -> String {
@@ -141,13 +105,13 @@ public enum VGFormatters {
 
         for (idx, line) in lines.enumerated() {
             var attrLine = AttributedString(line)
-            attrLine.font = .system(size: 11.5, design: .monospaced)
+            attrLine.font = VGTokens.Typography.logLine
 
             let upper = line.uppercased()
             if upper.contains("ERROR") || upper.contains("FATAL") || upper.contains("FAIL") {
-                attrLine.foregroundColor = VGTheme.statusDanger
+                attrLine.foregroundColor = VGTokens.Colors.statusDanger
             } else if upper.contains("WARN") {
-                attrLine.foregroundColor = VGTheme.statusWarning
+                attrLine.foregroundColor = VGTokens.Colors.statusWarning
             } else if upper.contains("DEBUG") {
                 attrLine.foregroundColor = .secondary
             } else {
@@ -159,7 +123,7 @@ public enum VGFormatters {
                 var searchStart = attrLine.startIndex
                 while searchStart < attrLine.endIndex,
                       let range = attrLine[searchStart...].range(of: trimmedQuery, options: .caseInsensitive) {
-                    attrLine[range].backgroundColor = VGTheme.statusWarning.opacity(0.28)
+                    attrLine[range].backgroundColor = VGTokens.Colors.statusWarning.opacity(0.28)
                     searchStart = range.upperBound
                 }
             }
@@ -513,7 +477,7 @@ public struct VGEmptyStateView: View {
                     .fill(VGTokens.Colors.surfaceLevel2)
                     .frame(width: 48, height: 48)
                 Image(systemName: icon)
-                    .font(.system(size: 20, weight: .medium))
+                    .font(VGTokens.Typography.emptyIcon)
                     .foregroundStyle(VGTokens.Colors.textSecondary)
             }
             .accessibilityHidden(true)
@@ -744,6 +708,7 @@ public struct VGIconButtonStyle: ButtonStyle {
             )
             .contentShape(RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous))
             .focusable()
+            .focusEffectDisabled()
             .focused($isFocused)
             .onHover { hovering in
                 withAnimation(VGTokens.Motion.hover(reduceMotion: reduceMotion)) {
@@ -811,6 +776,7 @@ public struct VGSurfaceButtonStyle: ButtonStyle {
             )
             .contentShape(RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous))
             .focusable()
+            .focusEffectDisabled()
             .focused($isFocused)
             .onHover { hovering in
                 withAnimation(VGTokens.Motion.hover(reduceMotion: reduceMotion)) {

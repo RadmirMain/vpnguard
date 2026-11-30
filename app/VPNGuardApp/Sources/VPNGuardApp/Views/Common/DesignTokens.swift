@@ -101,16 +101,16 @@ public enum VGTokens {
 
         // Borders & Dividers
         public static let borderSubtle = SakugaTheme.ink
-        public static let divider = SakugaTheme.ink.opacity(0.22)
+        public static let divider = SakugaTheme.divider
 
         // Typography
         public static let textPrimary = SakugaTheme.ink
         public static let textSecondary = SakugaTheme.dim
-        public static let textTertiary = SakugaTheme.dim.opacity(0.75)
+        public static let textTertiary = SakugaTheme.dim.opacity(0.85)
         public static let textOnAccent = Color.white
 
         // Semantic Accents & Statuses
-        public static let accentPrimary = SakugaTheme.accent
+        public static let accentPrimary = SakugaTheme.accentText
         public static let accentSecondary = SakugaTheme.primary
 
         /// Foreground-safe emerald for text, icons, and badges in both Light & Dark mode.
@@ -161,6 +161,25 @@ public enum VGTokens {
         public static let iconLarge: Font = .title2.weight(.semibold)
         public static let iconMedium: Font = .subheadline.weight(.semibold)
         public static let iconSmall: Font = .caption.weight(.semibold)
+
+        // Control & Component Styles (Dynamic Type + .rounded)
+        public static let buttonLabel: Font = .system(.callout, design: .rounded, weight: .heavy)
+        public static let buttonLabelCompact: Font = .system(.caption, design: .rounded, weight: .heavy)
+        public static let buttonIcon: Font = .system(.callout, design: .rounded, weight: .bold)
+        public static let buttonIconCompact: Font = .system(.caption, design: .rounded, weight: .bold)
+
+        public static let tabLabel: Font = .system(.callout, design: .rounded, weight: .semibold)
+        public static let tabLabelSelected: Font = .system(.callout, design: .rounded, weight: .heavy)
+        public static let tabLabelCompact: Font = .system(.caption, design: .rounded, weight: .semibold)
+        public static let tabLabelCompactSelected: Font = .system(.caption, design: .rounded, weight: .heavy)
+
+        public static let toastTitle: Font = .system(.callout, design: .rounded, weight: .bold)
+        public static let toastIcon: Font = .system(.caption, design: .rounded, weight: .black)
+        public static let emptyIcon: Font = .system(.title3, design: .rounded, weight: .medium)
+
+        public static let progressLabel: Font = .system(.caption, design: .rounded, weight: .bold)
+        public static let progressPercent: Font = .system(.caption, design: .monospaced, weight: .heavy)
+        public static let logLine: Font = .system(.caption, design: .monospaced)
     }
 
     // MARK: Spacing
@@ -234,7 +253,7 @@ public enum VGComponentTokens {
     }
 
     public enum Popover {
-        public static let width: CGFloat = 376
-        public static let padding: CGFloat = VGPrimitives.Space.s16
+        public static let width: CGFloat = 316
+        public static let padding: CGFloat = VGPrimitives.Space.s10
     }
 }

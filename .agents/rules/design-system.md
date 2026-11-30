@@ -11,7 +11,7 @@ These rules govern all UI work in `app/VPNGuardApp/` and must be followed for ev
 - **Always** use `SakugaTheme` (`Views/Sakuga/SakugaTheme.swift`) and `VGTokens` / `VGComponentTokens` (`Views/Common/DesignTokens.swift`) for colors, borders, hard shadows, typography, spacing, and radii.
 - **Never** hardcode raw `Color(red:green:blue:)`, `.white`, `.black`, `.orange`, `.green`, `.indigo`, or arbitrary spacing/radius literals in views.
 - **Opaque Paper & Ink (No Blur / Vibrancy):** Never use `.regularMaterial`, `.ultraThinMaterial`, or translucent macOS blur over Sakuga surfaces. Surfaces must be crisp, opaque **Paper & Ink** (`#FFFFFF` / `#F8F7FD` with `#1D1A4A` ink outline and `#B8B3FF` hard offset shadow in Light mode) or **Midnight Ink** (`#1D1A3C` / `#13112A` with `#F2F0FF` ink outline and `#4A409E` hard offset shadow in Dark mode).
-- **Never** extend or add new tokens to `VGTheme` (`Views/Common/DesignSystem.swift`). `VGTheme` is a legacy compatibility proxy only.
+- **Never** use `VGTheme` (removed). Use `VGTokens` / `VGComponentTokens` / `SakugaTheme` exclusively.
 
 ## 2. Sakuga VFX Architecture & Performance Invariants
 - **Native Canvas Overlay:** All particles, bursts, smoke puffs, slashes, and vector manga SFX (`ドン!`, `カチッ`, `シュッ`, `ポン`, `ズザッ`, `ゴゴゴゴ`) are rendered on a single non-interactive `Canvas` inside `SakugaStageContainer` (`Views/Sakuga/SakugaStageOverlay.swift`) with `.allowsHitTesting(false)` and `TimelineView(.animation(paused: !engine.hasActiveEffects))`. Never embed `WKWebView`.

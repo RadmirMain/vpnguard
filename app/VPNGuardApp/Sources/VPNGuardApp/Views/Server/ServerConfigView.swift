@@ -36,7 +36,7 @@ public struct ServerConfigView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: VGTheme.sectionSpacing) {
+                VStack(alignment: .leading, spacing: VGTokens.Spacing.sectionGap) {
                     // Auto-Failover Compact Card
                     autoFailoverSection
 
@@ -72,7 +72,7 @@ public struct ServerConfigView: View {
                         }
                     }
                 }
-                .padding(VGTheme.pagePadding)
+                .padding(VGTokens.Spacing.pagePadding)
             }
         }
         .sheet(isPresented: $showingAddSheet) {
@@ -98,12 +98,12 @@ public struct ServerConfigView: View {
         return VGCard(padding: 14) {
             HStack(spacing: 14) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
-                        .fill((isFailed ? VGTheme.statusDanger : VGTheme.statusProtected).opacity(0.14))
+                    RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
+                        .fill((isFailed ? VGTokens.Colors.statusDanger : VGTokens.Colors.statusProtected).opacity(0.14))
                         .frame(width: 34, height: 34)
                     Image(systemName: vm.isRunningFailover ? "arrow.triangle.2.circlepath" : "waveform.path.ecg")
                         .font(VGTokens.Typography.iconMedium)
-                        .foregroundStyle(isFailed ? VGTheme.statusDanger : VGTheme.statusProtected)
+                        .foregroundStyle(isFailed ? VGTokens.Colors.statusDanger : VGTokens.Colors.statusProtected)
                         .accessibilityHidden(true)
                 }
 
@@ -127,7 +127,7 @@ public struct ServerConfigView: View {
                         Text("Пауза цикла failover (\(secs)с). PF Kill-Switch остаётся активным.")
                             .font(VGTokens.Typography.caption)
                             .monospacedDigit()
-                            .foregroundStyle(VGTheme.statusWarning)
+                            .foregroundStyle(VGTokens.Colors.statusWarning)
                     } else {
                         Text("При 3 сбоях подряд: ре-синк PF, затем выбор самого быстрого доступного сервера")
                             .font(VGTokens.Typography.caption)
@@ -343,7 +343,7 @@ private struct AddServerSheet: View {
                 )
                 .fixedSize()
             }
-            .padding(VGTheme.sheetPadding)
+            .padding(VGTokens.Spacing.sheetPadding)
 
             Divider().opacity(0.6)
 
@@ -354,7 +354,7 @@ private struct AddServerSheet: View {
                     jsonContent
                 }
             }
-            .padding(VGTheme.sheetPadding)
+            .padding(VGTokens.Spacing.sheetPadding)
 
             Divider().opacity(0.6)
 
@@ -395,7 +395,7 @@ private struct AddServerSheet: View {
                     .disabled(serverJsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isUpdatingServer)
                 }
             }
-            .padding(VGTheme.sheetPadding)
+            .padding(VGTokens.Spacing.sheetPadding)
         }
         .frame(width: 560)
         .background(SakugaTheme.background)
@@ -426,9 +426,9 @@ private struct AddServerSheet: View {
                     .font(VGTokens.Typography.monoCaption)
                     .textFieldStyle(.plain)
                     .padding(9)
-                    .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                    .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
+                        RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
                             .strokeBorder(SakugaTheme.ink, lineWidth: VGComponentTokens.Card.borderWidth)
                     )
 
@@ -442,11 +442,11 @@ private struct AddServerSheet: View {
             if let preview = parsedPreview {
                 switch preview {
                 case .success(let parsed):
-                    VGCard(padding: 12, accentBorder: VGTheme.statusProtected.opacity(0.6)) {
+                    VGCard(padding: 12, accentBorder: VGTokens.Colors.statusProtected.opacity(0.6)) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(VGTheme.statusProtected)
+                                    .foregroundStyle(VGTokens.Colors.statusProtected)
                                     .accessibilityHidden(true)
                                 Text(parsed.name)
                                     .font(VGTokens.Typography.cardTitle)
@@ -473,10 +473,10 @@ private struct AddServerSheet: View {
                     }
 
                 case .failure(let error):
-                    VGCard(padding: 12, accentBorder: VGTheme.statusWarning.opacity(0.6)) {
+                    VGCard(padding: 12, accentBorder: VGTokens.Colors.statusWarning.opacity(0.6)) {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(VGTheme.statusWarning)
+                                .foregroundStyle(VGTokens.Colors.statusWarning)
                                 .accessibilityHidden(true)
                             Text(error.localizedDescription)
                                 .font(VGTokens.Typography.caption)
@@ -504,9 +504,9 @@ private struct AddServerSheet: View {
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .frame(height: 180)
-                .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+                .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous)
+                    RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous)
                         .strokeBorder(SakugaTheme.ink, lineWidth: VGComponentTokens.Card.borderWidth)
                 )
         }

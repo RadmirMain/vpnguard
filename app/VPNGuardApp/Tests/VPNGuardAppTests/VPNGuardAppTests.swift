@@ -393,4 +393,63 @@ final class VPNGuardAppTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertLessThan(elapsed, 0.25)
     }
+
+    func testSakugaThemeWCAGContrastRatios() {
+        func relativeLuminance(_ color: NSColor) -> Double {
+            let srgb = color.usingColorSpace(.sRGB)!
+            func lin(_ c: CGFloat) -> Double {
+                let v = Double(c)
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(srgb.redComponent)
+                + 0.7152 * lin(srgb.greenComponent)
+                + 0.0722 * lin(srgb.blueComponent)
+        }
+        func contrastRatio(_ a: NSColor, _ b: NSColor) -> Double {
+            let l1 = relativeLuminance(a)
+            let l2 = relativeLuminance(b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let lightSurfaces = [SakugaTheme.Palette.paperBgLight, SakugaTheme.Palette.cardLight]
+        let lightForegrounds = [
+            SakugaTheme.Palette.dimLight,
+            SakugaTheme.Palette.accentPinkFill,
+            VGPrimitives.Palette.emerald700,
+            VGPrimitives.Palette.amber700,
+            VGPrimitives.Palette.red700
+        ]
+        for bg in lightSurfaces {
+            for fg in lightForegrounds {
+                XCTAssertGreaterThanOrEqual(contrastRatio(fg, bg), 4.5)
+            }
+        }
+
+        let darkCard = SakugaTheme.Palette.cardDark
+        let darkForegrounds = [
+            SakugaTheme.Palette.dimDark,
+            SakugaTheme.Palette.accentPink,
+            VGPrimitives.Palette.emerald400,
+            VGPrimitives.Palette.amber400,
+            VGPrimitives.Palette.red400
+        ]
+        for fg in darkForegrounds {
+            XCTAssertGreaterThanOrEqual(contrastRatio(fg, darkCard), 4.5)
+        }
+    }
+
+    @MainActor
+    func testSakugaFXEnginePopoverSafePointKeepsToggleCentered() {
+        let engine = SakugaFXEngine(isPopover: true)
+        engine.updateStageSize(CGSize(width: VGComponentTokens.Popover.width, height: 180))
+
+        // SakugaToggle sits at x ≈ 198 inside the 316 pt popover (with gear + ellipsis on its right)
+        let toggleCenter = CGPoint(x: 198, y: 42)
+        let resolved = engine.safePoint(toggleCenter)
+        XCTAssertEqual(resolved.x, toggleCenter.x, accuracy: 0.1)
+
+        // Near right edge, safePoint clamps within [44, 316 - 44]
+        let nearEdge = engine.safePoint(CGPoint(x: 308, y: 42))
+        XCTAssertLessThanOrEqual(nearEdge.x, VGComponentTokens.Popover.width - 44)
+    }
 }

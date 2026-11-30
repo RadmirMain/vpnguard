@@ -150,7 +150,7 @@ public struct TrafficMonitorView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: VGTheme.sectionSpacing) {
+                VStack(alignment: .leading, spacing: VGTokens.Spacing.sectionGap) {
                     metricsGrid
 
                     // Search, Filter & Grouping Toolbar (responsive at 820pt)
@@ -191,7 +191,7 @@ public struct TrafficMonitorView: View {
 
                     connectionsSection
                 }
-                .padding(VGTheme.pagePadding)
+                .padding(VGTokens.Spacing.pagePadding)
             }
         }
         .onAppear {
@@ -477,7 +477,7 @@ public struct TrafficMonitorView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down")
                         .font(VGTokens.Typography.micro)
-                        .foregroundStyle(VGTheme.accentPrimary)
+                        .foregroundStyle(VGTokens.Colors.accentPrimary)
                         .accessibilityHidden(true)
                     Text(VGFormatters.formatBytes(entry.totalDownload))
                         .font(VGTokens.Typography.monoCaptionEmphasis)
@@ -624,7 +624,7 @@ public struct TrafficMonitorView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.down")
                         .font(VGTokens.Typography.micro)
-                        .foregroundStyle(VGTheme.accentPrimary)
+                        .foregroundStyle(VGTokens.Colors.accentPrimary)
                         .accessibilityHidden(true)
                     Text(conn.formattedDownload)
                         .font(VGTokens.Typography.monoCaptionEmphasis)
@@ -758,10 +758,13 @@ public struct TrafficMonitorView: View {
                 .accessibilityLabel(hasDomain ? "Направить \(host) напрямую" : "Направить процесс напрямую")
             }
             .padding(2)
-            .background(VGTheme.surfaceLevel2, in: RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: VGTheme.radiusBadge, style: .continuous)
-                    .strokeBorder(VGTheme.borderSubtle, lineWidth: 1.2)
+            .sakugaSurface(
+                cornerRadius: VGTokens.Radius.badge,
+                borderWidth: 1.5,
+                borderColor: SakugaTheme.ink,
+                shadowColor: SakugaTheme.softShadow,
+                shadowOffset: CGSize(width: 1, height: 1.5),
+                backgroundColor: VGTokens.Colors.surfaceLevel2
             )
             .fixedSize()
         } else {
@@ -842,7 +845,7 @@ public struct TrafficMonitorView: View {
     private func fallbackProcessIcon(isProxy: Bool) -> some View {
         Image(systemName: isProxy ? "shield.fill" : "globe")
             .font(VGTokens.Typography.iconMedium)
-            .foregroundStyle(isProxy ? VGTheme.accentPrimary : VGTheme.statusProtected)
+            .foregroundStyle(isProxy ? VGTokens.Colors.accentPrimary : VGTokens.Colors.statusProtected)
             .accessibilityHidden(true)
     }
 
@@ -933,7 +936,7 @@ public struct TrafficMonitorView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTheme.radiusControl, style: .continuous))
+        .background(SakugaTheme.surface2, in: RoundedRectangle(cornerRadius: VGTokens.Radius.control, style: .continuous))
     }
 
     private func shortProcessSubtitle(_ path: String?) -> String? {

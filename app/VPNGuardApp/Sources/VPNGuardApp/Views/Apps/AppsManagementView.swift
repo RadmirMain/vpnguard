@@ -49,7 +49,7 @@ public struct AppsManagementView: View {
                         .foregroundStyle(VGTokens.Colors.textSecondary)
                 }
             }
-            .padding(.horizontal, VGTheme.pagePadding)
+            .padding(.horizontal, VGTokens.Spacing.pagePadding)
             .padding(.vertical, 12)
 
             Divider().opacity(0.5)
@@ -80,7 +80,7 @@ public struct AppsManagementView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, VGTheme.pagePadding)
+                    .padding(.horizontal, VGTokens.Spacing.pagePadding)
                     .padding(.vertical, 14)
                 }
             }
@@ -166,6 +166,6 @@ private struct AppRuleRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .vgHoverRow(cornerRadius: VGTheme.radiusControl)
+        .vgHoverRow(cornerRadius: VGTokens.Radius.control)
     }
 }
