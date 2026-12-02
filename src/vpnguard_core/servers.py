@@ -458,8 +458,12 @@ def parse_xray_server_json(data: Dict[str, Any], default_name: str = "Imported P
     return profile
 
 
-def load_servers_store(store_path: Optional[str] = None) -> Dict[str, Any]:
-    """Load server profiles from servers.json, migrating active xray.json if empty."""
+def load_servers_store(store_path: Optional[str] = None, persist_if_migrated: bool = True) -> Dict[str, Any]:
+    """Load server profiles from servers.json, migrating active xray.json if empty.
+
+    Lock-free read-only callers MUST pass persist_if_migrated=False: the migrated
+    store is then returned in memory only and nothing is written without state lock.
+    """
     target_path = store_path or SERVERS_FILE_PATH
     store = None
     changed = False
@@ -492,7 +496,7 @@ def load_servers_store(store_path: Optional[str] = None) -> Dict[str, Any]:
         changed = True
 
     # Reads are side-effect free: persist only after a real migration/normalisation.
-    if changed:
+    if changed and persist_if_migrated:
         try:
             save_servers_store(store, target_path)
         except Exception:
@@ -577,7 +581,9 @@ def activate_server(server_id: str, store_path: Optional[str] = None) -> Tuple[b
     desired = read_desired_state()
     sb_proc = get_singbox_process_status()
     pf_info = get_pf_status()
-    vpn_active = (desired != "off") and (sb_proc.get("running", False) or pf_info.get("anchor_loaded", False))
+    captive_active = is_captive_pause_active()
+    # Never kickstart daemons over the captive PF anchor: update configs offline instead.
+    vpn_active = (not captive_active) and (desired != "off") and (sb_proc.get("running", False) or pf_info.get("anchor_loaded", False))
 
     # Offline activation: update persisted configs & active_server.json without kickstarting daemons
     if not vpn_active:
@@ -718,7 +724,7 @@ def cmd_server_list(args: argparse.Namespace) -> int:
     """List configured upstream server profiles."""
     is_json = getattr(args, "json", False)
     try:
-        store = load_servers_store()
+        store = load_servers_store(persist_if_migrated=False)
     except Exception as e:
         if is_json:
             print(json.dumps({"status": "error", "message": str(e)}))
@@ -969,12 +975,15 @@ def cmd_server_sync_pf(args: argparse.Namespace) -> int:
                 print(json.dumps({"status": "error", "message": "No active relay endpoint found"}), file=sys.stderr)
                 return 1
 
+            # Normalise: DNS round-robin order must not look like a relay rotation.
+            ips = sorted(set(ips))
+
             ok, msg = apply_pf_egress(ips, port)
             if not ok:
                 print(json.dumps({"status": "error", "message": msg}), file=sys.stderr)
                 return 1
 
-            ips_changed = (ips != prev_ips)
+            ips_changed = (set(ips) != set(prev_ips))
             if store and active_srv is not None and ips_changed:
                 active_srv["resolvedIps"] = ips
                 try:
@@ -1014,7 +1023,7 @@ def cmd_server_ping(args: argparse.Namespace) -> int:
     """Measure direct TCP RTT (ms) to all configured servers via GID 890 + IP_BOUND_IF."""
     is_json = getattr(args, "json", False)
     try:
-        store = load_servers_store()
+        store = load_servers_store(persist_if_migrated=False)
         servers = store.get("servers", [])
         results = ping_servers_via_gid890(servers, timeout=2.0)
     except Exception as e:

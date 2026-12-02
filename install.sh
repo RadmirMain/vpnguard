@@ -270,7 +270,11 @@ fi
 
 # 6. Install LaunchDaemons
 echo -e "${C_BOLD}[6/9] Installing system LaunchDaemons...${C_RESET}"
-touch /var/log/vpnguard-singbox.log /var/log/vpnguard-xray.log /var/log/vpnguard.log
+# Rotate oversized netwatch log (8 MiB -> .1) before the daemon is (re)started below
+if [[ -f /var/log/vpnguard-netwatch.log ]] && [[ "$(stat -f '%z' /var/log/vpnguard-netwatch.log 2>/dev/null || echo 0)" -gt 8388608 ]]; then
+    mv -f /var/log/vpnguard-netwatch.log /var/log/vpnguard-netwatch.log.1
+fi
+touch /var/log/vpnguard-singbox.log /var/log/vpnguard-xray.log /var/log/vpnguard.log /var/log/vpnguard-netwatch.log
 chown root:wheel /var/log/vpnguard*.log
 chmod 640 /var/log/vpnguard*.log
 chown _vpnguard_proxy:vpnguard-proxy /var/log/vpnguard-xray.log
@@ -426,6 +430,7 @@ cat << 'EOF' > "${SUDOERS_FILE}"
 Defaults:%admin env_reset
 %admin ALL=(ALL) NOPASSWD: /sbin/pfctl -s info, /sbin/pfctl -sr, /sbin/pfctl -a vpnguard -s rules, /sbin/pfctl -a vpnguard -s rules -v, /sbin/pfctl -a vpnguard/egress -s rules
 %admin ALL=(ALL) NOPASSWD: /usr/local/bin/vpnguard on, \
+    /usr/local/bin/vpnguard on --force, \
     /usr/local/bin/vpnguard off, \
     /usr/local/bin/vpnguard pause 300, \
     /usr/local/bin/vpnguard pause 900, \
@@ -472,7 +477,15 @@ if [[ -f "${DESIRED_STATE_FILE}" ]]; then
     EXISTING_DESIRED_STATE=$(tr -d '[:space:]' < "${DESIRED_STATE_FILE}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
 fi
 
-if [[ "${HAS_TEMPLATE_UUID}" -eq 1 ]]; then
+CAPTIVE_PAUSE_ACTIVE=0
+if [[ -s "/var/run/vpnguard/pause_until" ]]; then
+    CAPTIVE_PAUSE_ACTIVE=1
+fi
+
+if [[ "${BACKEND_ONLY}" -eq 1 && "${CAPTIVE_PAUSE_ACTIVE}" -eq 1 ]]; then
+    echo -e "${C_BOLD}[9/9] Captive-portal pause is active; leaving the captive PF anchor and daemons untouched...${C_RESET}"
+    echo -e "    ${C_YELLOW}[i] New backend files are installed. Protection re-arms with the new code on resume (vpnguard on).${C_RESET}"
+elif [[ "${HAS_TEMPLATE_UUID}" -eq 1 ]]; then
     echo -e "${C_BOLD}[9/9] Template xray.json detected (REPLACE_WITH_UUID); leaving Kill-Switch disarmed...${C_RESET}"
     printf 'off\n' > "${DESIRED_STATE_FILE}"
     chown root:wheel "${DESIRED_STATE_FILE}"

@@ -103,10 +103,7 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
     elif isinstance(relay_ip, str) and relay_ip.strip():
         relay_ips_list = [relay_ip.strip()]
 
-    if not relay_ips_list:
-        active_ip = get_active_relay_ip()
-        if active_ip:
-            relay_ips_list = [active_ip]
+    # relay_ip is always passed explicitly by callers (routing.py sits above network.py in the DAG).
 
     api_secret = get_or_create_api_secret()
 
@@ -366,7 +363,8 @@ def explain_routing_target(target: str, rules: Optional[Dict[str, Any]] = None) 
     matching: List[Dict[str, Any]] = []
     if norm_host:
         for dom, action, is_user in compiled_domains:
-            if norm_host == dom or norm_host.endswith("." + dom):
+            bare = dom.lstrip(".")
+            if bare and (norm_host == bare or norm_host.endswith("." + bare)):
                 outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "block")
                 dns_server = "reject" if action == "block" else ("dns-direct" if action == "direct" else "dns-remote")
                 matching.append({

@@ -391,7 +391,7 @@ def get_pf_status() -> Dict[str, Any]:
         status["anchor_loaded"] = len(lines) > 0
         status["has_group_888"] = any("888" in l for l in lines)
         status["has_group_890"] = any("890" in l for l in lines)
-        status["has_global_killswitch"] = any("block return out quick" in l for l in lines)
+        status["has_global_killswitch"] = any(re.fullmatch(r"block return out quick all", l) is not None for l in lines)
 
     # 4. Check rules inside sub-anchor vpnguard/egress
     res_egress = _run_pfctl(["-a", "vpnguard/egress", "-s", "rules"])

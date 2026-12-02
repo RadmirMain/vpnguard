@@ -10,9 +10,14 @@ private final class NetWatchDaemon {
     private let pauseTokenPath = "/var/run/vpnguard/pause_token"
     private let pauseUntilPath = "/var/run/vpnguard/pause_until"
     private let vpnguardCLIPath = "/usr/local/bin/vpnguard"
+    private let launchctlPath = "/bin/launchctl"
+    private let logPath = "/var/log/vpnguard-netwatch.log"
+    private let logMaxBytes: UInt64 = 4 * 1024 * 1024
+    private let managedDaemons = ["com.vpnguard.xray", "com.vpnguard.singbox"]
 
     private let syncQueue = DispatchQueue(label: "com.vpnguard.netwatch.sync", qos: .utility)
     private var debounceWorkItem: DispatchWorkItem?
+    // Accessed ONLY on syncQueue (no locks needed, no data race).
     private var lastSyncCompletedAt: Date?
 
     private var dynamicStore: SCDynamicStore?
@@ -28,9 +33,42 @@ private final class NetWatchDaemon {
     }
 
     private func log(_ message: String) {
+        rotateLogIfNeeded()
         let ts = ISO8601DateFormatter().string(from: Date())
         print("[\(ts)] \(message)")
         fflush(stdout)
+    }
+
+    /// launchd owns the stdout/stderr descriptor, so rotate by copy + truncate (keeps one `.1` backup).
+    private func rotateLogIfNeeded() {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+              let size = (attrs[.size] as? NSNumber)?.uint64Value,
+              size > logMaxBytes else { return }
+        let backup = logPath + ".1"
+        try? fm.removeItem(atPath: backup)
+        if (try? fm.copyItem(atPath: logPath, toPath: backup)) != nil {
+            chmod(backup, 0o644)
+            truncate(logPath, 0)
+        }
+    }
+
+    private static let secretPatterns: [NSRegularExpression] = {
+        let patterns = [
+            "(?i)(vless|trojan|ss|vmess)://\\S+",
+            "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            "(?i)bearer\\s+\\S+",
+            "(?i)\"?(password|psk|privateKey|token|auth|secret)\"?\\s*[:=]\\s*\"?[^\\s\",}]+"
+        ]
+        return patterns.compactMap { try? NSRegularExpression(pattern: $0) }
+    }()
+
+    private func sanitized(_ text: String) -> String {
+        var out = String(text.prefix(600))
+        for re in Self.secretPatterns {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "[REDACTED]")
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - SCDynamicStore (Network Roaming / DNS / IPv4 Changes)
@@ -76,11 +114,15 @@ private final class NetWatchDaemon {
 
     private func handleDynamicStoreChange(keys: [String]) {
         let dnsOnly = !keys.isEmpty && keys.allSatisfy { $0 == "State:/Network/Global/DNS" }
-        if dnsOnly, let lastSync = lastSyncCompletedAt, Date().timeIntervalSince(lastSync) < 5.0 {
-            // Cooldown: ignore DNS change notifications caused by our own dns-sync
-            return
+        // lastSyncCompletedAt is confined to syncQueue: read the cooldown there, never on the run loop.
+        syncQueue.async { [weak self] in
+            guard let self else { return }
+            if dnsOnly, let lastSync = self.lastSyncCompletedAt, Date().timeIntervalSince(lastSync) < 5.0 {
+                // Cooldown: ignore DNS change notifications caused by our own dns-sync
+                return
+            }
+            self.scheduleSyncOnQueue(delay: 2.5, reason: "network-change(\(keys.joined(separator: ",")))", isWake: false)
         }
-        scheduleSync(delay: 2.5, reason: "network-change(\(keys.joined(separator: ",")))")
     }
 
     // MARK: - IOKit System Power (Sleep / Wake)
@@ -115,22 +157,53 @@ private final class NetWatchDaemon {
                 IOAllowPowerChange(rootPowerPort, Int(bitPattern: arg))
             }
         case kIOMsgSystemHasPoweredOn:
-            scheduleSync(delay: 2.5, reason: "wake")
+            scheduleSync(delay: 2.5, reason: "wake", isWake: true)
         default:
             break
         }
     }
 
     // MARK: - Guarded Sync Execution
-    private func scheduleSync(delay: TimeInterval, reason: String) {
+    private func scheduleSync(delay: TimeInterval, reason: String, isWake: Bool) {
         syncQueue.async { [weak self] in
-            guard let self else { return }
-            self.debounceWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.performSyncIfEligible(reason: reason)
-            }
-            self.debounceWorkItem = work
-            self.syncQueue.asyncAfter(deadline: .now() + delay, execute: work)
+            self?.scheduleSyncOnQueue(delay: delay, reason: reason, isWake: isWake)
+        }
+    }
+
+    /// Must be called on syncQueue.
+    private func scheduleSyncOnQueue(delay: TimeInterval, reason: String, isWake: Bool) {
+        debounceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            if isWake { self?.recoverAfterWake() }
+            self?.performSyncIfEligible(reason: reason)
+        }
+        debounceWorkItem = work
+        syncQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func hasPauseState() -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: pauseTokenPath) || fm.fileExists(atPath: pauseUntilPath)
+    }
+
+    private func isDaemonRunning(_ label: String) -> Bool {
+        let result = runProcess(launchctlPath, ["print", "system/\(label)"], timeout: 5, logFailures: false)
+        guard result.status == 0 else { return false }
+        return result.output.contains("state = running") || result.output.range(of: "pid = [0-9]+", options: .regularExpression) != nil
+    }
+
+    /// Runs on syncQueue after a wake event: re-arm expired captive pause or revive crashed daemons.
+    private func recoverAfterWake() {
+        guard FileManager.default.isExecutableFile(atPath: vpnguardCLIPath) else { return }
+        if hasPauseState() {
+            log("Wake: pause state present, running resume-if-expired")
+            _ = runCLI(["resume-if-expired"], timeout: 30)
+            return
+        }
+        guard isDesiredStateOn() else { return }
+        for label in managedDaemons where !isDaemonRunning(label) {
+            log("Wake: \(label) is not running, restarting")
+            _ = runProcess(launchctlPath, ["kickstart", "system/\(label)"], timeout: 10, logFailures: true)
         }
     }
 
@@ -169,31 +242,71 @@ private final class NetWatchDaemon {
     }
 
     private func runCLI(_ args: [String], timeout: TimeInterval) -> Int32 {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: vpnguardCLIPath)
-        proc.arguments = args
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        return runProcess(vpnguardCLIPath, args, timeout: timeout, logFailures: true).status
+    }
 
-        let sem = DispatchSemaphore(value: 0)
-        proc.terminationHandler = { _ in
-            sem.signal()
+    /// Runs a command with a bounded timeout (SIGTERM, 1s grace, then SIGKILL) and logs failures.
+    private func runProcess(_ path: String, _ args: [String], timeout: TimeInterval, logFailures: Bool) -> (status: Int32, output: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        let lock = NSLock()
+        var outData = Data()
+        var errData = Data()
+        outPipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            lock.lock(); if outData.count < 65536 { outData.append(d) }; lock.unlock()
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            lock.lock(); if errData.count < 65536 { errData.append(d) }; lock.unlock()
         }
 
+        let sem = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in sem.signal() }
+
+        let label = args.joined(separator: " ")
         do {
             try proc.run()
         } catch {
-            log("Failed to launch \(args.joined(separator: " ")): \(error.localizedDescription)")
-            return -1
+            log("Failed to launch \(label): \(error.localizedDescription)")
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            return (-1, "")
         }
 
+        var timedOut = false
         if sem.wait(timeout: .now() + timeout) == .timedOut {
-            proc.terminate()
-            _ = sem.wait(timeout: .now() + 1.0)
-            log("Timed out running \(args.joined(separator: " "))")
-            return -1
+            timedOut = true
+            proc.terminate() // SIGTERM
+            if sem.wait(timeout: .now() + 1.0) == .timedOut {
+                kill(proc.processIdentifier, SIGKILL)
+                _ = sem.wait(timeout: .now() + 1.0)
+            }
         }
-        return proc.terminationStatus
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
+
+        lock.lock()
+        let output = String(decoding: outData, as: UTF8.self)
+        let stderrText = String(decoding: errData, as: UTF8.self)
+        lock.unlock()
+
+        if timedOut {
+            log("Timed out running \(label) after \(Int(timeout))s")
+            return (-1, output)
+        }
+        let status = proc.terminationStatus
+        if status != 0 && logFailures {
+            let detail = sanitized(stderrText)
+            log("Command failed: \(label) exit=\(status)\(detail.isEmpty ? "" : " stderr=\(detail)")")
+        }
+        return (status, output)
     }
 }
 

@@ -30,6 +30,8 @@ from typing import Dict, Any, Optional, Tuple, List, Callable
 
 from .constants import *
 from .system import *
+from . import system as _vg_system
+import errno
 
 def resolve_host_ipv4(host: str) -> List[str]:
     """Resolve host to unique IPv4 addresses. Returns [] on failure (never returns raw hostname)."""
@@ -119,6 +121,23 @@ def _parse_dns_a_response(packet: bytes, expected_tx_id: int) -> List[str]:
     return ips
 
 
+def _write_all(fd: int, payload: bytes) -> None:
+    """Write the full payload to fd, retrying on EINTR / short writes (payload may exceed PIPE_BUF)."""
+    offset = 0
+    while offset < len(payload):
+        try:
+            written = os.write(fd, payload[offset:])
+        except InterruptedError:
+            continue
+        except OSError as e:
+            if e.errno == errno.EINTR:
+                continue
+            raise
+        if written <= 0:
+            raise OSError("short write to GID 890 worker pipe")
+        offset += written
+
+
 def _run_in_gid890_worker(fn: Callable[[], Any], timeout: float = 10.0) -> Any:
     """
     Execute fn inside a short-lived forked child dropped to GID 890 + UID nobody.
@@ -137,6 +156,13 @@ def _run_in_gid890_worker(fn: Callable[[], Any], timeout: float = 10.0) -> Any:
     pid = os.fork()
     if pid == 0:
         os.close(read_fd)
+        # Never keep the parent's state-lock descriptor alive in the dropped-privilege child.
+        inherited_lock_fd = _vg_system._STATE_LOCK_FD
+        if inherited_lock_fd is not None:
+            try:
+                os.close(inherited_lock_fd)
+            except OSError:
+                pass
         try:
             try:
                 os.setgroups([890])
@@ -144,16 +170,16 @@ def _run_in_gid890_worker(fn: Callable[[], Any], timeout: float = 10.0) -> Any:
                 os.setuid(nobody_uid)
             except Exception as e:
                 try:
-                    os.write(write_fd, json.dumps({"ok": False, "error": f"GID 890 privilege drop failed: {e}"}).encode("utf-8"))
+                    _write_all(write_fd, json.dumps({"ok": False, "error": f"GID 890 privilege drop failed: {e}"}).encode("utf-8"))
                     os.close(write_fd)
                 except Exception:
                     pass
                 os._exit(1)
             payload = json.dumps({"ok": True, "result": fn()}, ensure_ascii=False).encode("utf-8")
-            os.write(write_fd, payload)
+            _write_all(write_fd, payload)
         except Exception as e:
             try:
-                os.write(write_fd, json.dumps({"ok": False, "error": str(e)}).encode("utf-8"))
+                _write_all(write_fd, json.dumps({"ok": False, "error": str(e)}).encode("utf-8"))
             except Exception:
                 pass
         finally:
@@ -205,6 +231,39 @@ def _run_in_gid890_worker(fn: Callable[[], Any], timeout: float = 10.0) -> Any:
     return parsed.get("result")
 
 
+def _direct_udp_dns_lookup(
+    host: str,
+    if_index: Optional[int],
+    dns_servers: Tuple[str, ...] = ("1.1.1.1", "8.8.8.8"),
+    timeout: float = 2.5,
+) -> List[str]:
+    """Direct UDP/53 A-record lookup bound to the physical interface (hard per-server timeout)."""
+    tx_id = secrets.randbelow(65535) + 1
+    query = _build_dns_a_query(host, tx_id)
+    for dns_ip in dns_servers:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        try:
+            if if_index is not None and if_index > 0:
+                try:
+                    sock.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF_DARWIN, struct.pack("I", if_index))
+                except OSError:
+                    pass
+            sock.sendto(query, (dns_ip, 53))
+            resp, _ = sock.recvfrom(2048)
+            ips = _parse_dns_a_response(resp, tx_id)
+            if ips:
+                return ips
+        except Exception:
+            continue
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return []
+
+
 def resolve_ipv4_direct_via_gid890(
     hostname: str,
     dns_servers: Tuple[str, ...] = ("1.1.1.1", "8.8.8.8"),
@@ -232,30 +291,7 @@ def resolve_ipv4_direct_via_gid890(
             if_index = None
 
     def _query_dns() -> List[str]:
-        tx_id = secrets.randbelow(65535) + 1
-        query = _build_dns_a_query(host, tx_id)
-        for dns_ip in dns_servers:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.settimeout(timeout)
-            try:
-                if if_index is not None and if_index > 0:
-                    try:
-                        sock.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF_DARWIN, struct.pack("I", if_index))
-                    except OSError:
-                        pass
-                sock.sendto(query, (dns_ip, 53))
-                resp, _ = sock.recvfrom(2048)
-                ips = _parse_dns_a_response(resp, tx_id)
-                if ips:
-                    return ips
-            except Exception:
-                continue
-            finally:
-                try:
-                    sock.close()
-                except Exception:
-                    pass
-        return []
+        return _direct_udp_dns_lookup(host, if_index, dns_servers, timeout)
 
     try:
         res = _run_in_gid890_worker(_query_dns)
@@ -292,7 +328,7 @@ def _get_physical_default_interface() -> Optional[str]:
 
 
 def _resolve_server_probe_ip(server: Dict[str, Any]) -> Optional[str]:
-    """Prefer cached resolvedIps (works even when tunnel DNS is down), else resolve host."""
+    """Return cached resolvedIps / literal IPv4 host without any blocking DNS call; else None."""
     for candidate in (server.get("resolvedIps") or []):
         cand_str = str(candidate).strip()
         if cand_str:
@@ -311,13 +347,8 @@ def _resolve_server_probe_ip(server: Dict[str, Any]) -> Optional[str]:
             return host
     except ValueError:
         pass
-    ips = resolve_host_ipv4(host)
-    for ip_cand in ips:
-        try:
-            if ipaddress.ip_address(ip_cand).version == 4:
-                return ip_cand
-        except ValueError:
-            continue
+    # Domain names are resolved later inside the GID 890 worker (direct UDP DNS, hard timeout);
+    # never call socket.getaddrinfo() here: it can hang through a dead utun99 during failover.
     return None
 
 
@@ -375,6 +406,9 @@ def ping_servers_via_gid890(servers: List[Dict[str, Any]], timeout: float = 2.0)
     def _run_probes() -> List[Dict[str, Any]]:
         def _probe_one(item: Dict[str, Any]) -> Dict[str, Any]:
             ip_addr = item["ip"]
+            if not ip_addr and item["host"]:
+                dns_ips = _direct_udp_dns_lookup(str(item["host"]), if_index, timeout=min(timeout, 1.5))
+                ip_addr = dns_ips[0] if dns_ips else None
             if not ip_addr:
                 return {
                     "id": item["id"],
@@ -407,4 +441,4 @@ def ping_servers_via_gid890(servers: List[Dict[str, Any]], timeout: float = 2.0)
     return res if isinstance(res, list) else []
 
 
-__all__ = ['IP_BOUND_IF_DARWIN', '_build_dns_a_query', '_get_physical_default_interface', '_parse_dns_a_response', '_probe_tcp_rtt_single', '_resolve_server_probe_ip', '_run_in_gid890_worker', '_skip_dns_name', 'ping_servers_via_gid890', 'resolve_host_ipv4', 'resolve_ipv4_direct_via_gid890']
+__all__ = ['IP_BOUND_IF_DARWIN', '_direct_udp_dns_lookup', '_write_all', '_build_dns_a_query', '_get_physical_default_interface', '_parse_dns_a_response', '_probe_tcp_rtt_single', '_resolve_server_probe_ip', '_run_in_gid890_worker', '_skip_dns_name', 'ping_servers_via_gid890', 'resolve_host_ipv4', 'resolve_ipv4_direct_via_gid890']

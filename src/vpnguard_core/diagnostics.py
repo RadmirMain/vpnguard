@@ -412,6 +412,8 @@ def cmd_logs(args: argparse.Namespace) -> int:
         "singbox": redact_sensitive_text(_tail_file_lines(LOG_SINGBOX_PATH, 150), secrets_list),
         "xray": redact_sensitive_text(_tail_file_lines(LOG_XRAY_PATH, 150), secrets_list),
         "pf": redact_sensitive_text(_tail_file_lines(LOG_PF_PATH, 150), secrets_list),
+        # Additive key: older Swift DiagnosticsLogsSnapshot decoders ignore unknown keys.
+        "netwatch": redact_sensitive_text(_tail_file_lines(LOG_NETWATCH_PATH, 150), secrets_list),
     }
 
     pf_main = _run_diag_cmd(["pfctl", "-a", "vpnguard", "-s", "rules"], 120)
@@ -743,6 +745,43 @@ def _audit_check_11_dual_mirror_egress(
     return ("11. Dual-Mirror Egress Check (Foreign & 2ip.io via 18089)", dual_status, dual_details)
 
 
+def _run_outside_vpnguard_gids(argv: List[str], timeout: float = 15) -> "subprocess.CompletedProcess":
+    """Run argv as an unprivileged process that belongs to none of GID 888/889/890.
+
+    As root the child drops to ``nobody`` with a cleared supplementary group list; as a normal
+    user it runs as-is (the invoking session is expected to be outside GID 888, see check 14).
+    """
+    kwargs: Dict[str, Any] = {"capture_output": True, "timeout": timeout}
+    if os.geteuid() == 0:
+        try:
+            nobody = pwd.getpwnam("nobody")
+            nobody_uid, nobody_gid = nobody.pw_uid, nobody.pw_gid
+        except KeyError:
+            nobody_uid, nobody_gid = 65534, 65534
+
+        def _drop() -> None:
+            os.setgroups([nobody_gid])
+            os.setgid(nobody_gid)
+            os.setuid(nobody_uid)
+
+        kwargs["preexec_fn"] = _drop
+    return subprocess.run(argv, **kwargs)
+
+
+def _resolve_session_user() -> Optional[str]:
+    """Interactive user: SUDO_USER, else console owner (stat -f '%Su' /dev/console), else None."""
+    candidate = os.environ.get("SUDO_USER", "").strip()
+    if not candidate or candidate == "root":
+        try:
+            res = subprocess.run(["stat", "-f", "%Su", "/dev/console"], capture_output=True, text=True, timeout=3)
+            candidate = res.stdout.strip() if res.returncode == 0 else ""
+        except Exception:
+            candidate = ""
+    if not candidate or candidate in ("root", "loginwindow"):
+        return None
+    return candidate
+
+
 def _audit_check_12_transparent_tun(
     helper_path: str,
     helper_runner: List[str],
@@ -779,7 +818,9 @@ def _audit_check_12_transparent_tun(
                 "except Exception:\n"
                 "    sys.exit(1)\n"
             )
-            res_lan = subprocess.run(helper_runner + [sys.executable, "-c", code_lan_dns], capture_output=True, timeout=15)
+            # Probe from an ordinary process OUTSIDE GID 888/889/890: GID 888 is blocked by its own
+            # catch-all, which would make this check pass vacuously.
+            res_lan = _run_outside_vpnguard_gids([sys.executable, "-c", code_lan_dns], timeout=15)
             lan_dns_blocked = (res_lan.returncode != 0)
 
         if tun_ip and tun_ip != phys_ip and lan_dns_blocked:
@@ -822,23 +863,24 @@ def _audit_check_13_netwatch_daemon() -> Tuple[str, str, str]:
 
 
 def _audit_check_14_session_gid888() -> Tuple[str, str, str]:
+    title = "14. Live Session GID 888 Isolation (Browser Profile)"
     if os.geteuid() == 0:
-        return (
-            "14. Live Session GID 888 Isolation (Browser Profile)",
-            "unknown",
-            "UNKNOWN under sudo/root (checked live inside VPNGuard.app user session)",
-        )
+        user = _resolve_session_user()
+        if not user:
+            return (title, "unknown", "UNKNOWN under root: no console user detected (checked live inside VPNGuard.app user session)")
+        try:
+            res = subprocess.run(["id", "-G", user], capture_output=True, text=True, timeout=3)
+            gids = {int(g) for g in res.stdout.split()} if res.returncode == 0 else None
+        except Exception:
+            gids = None
+        if gids is None:
+            return (title, "unknown", f"UNKNOWN: could not read groups of console user '{user}'")
+        if 888 in gids:
+            return (title, "fail", f"FAILED! Console user '{user}' is still a member of GID 888 — remove from group 'vpnguard', log out or reboot")
+        return (title, "pass", f"Enforced (GID 888 absent from console user '{user}' groups)")
     if 888 not in os.getgroups():
-        return (
-            "14. Live Session GID 888 Isolation (Browser Profile)",
-            "pass",
-            "Enforced (GID 888 absent from current user session)",
-        )
-    return (
-        "14. Live Session GID 888 Isolation (Browser Profile)",
-        "fail",
-        "FAILED! Current user session still holds GID 888 — log out or reboot to isolate browser profile",
-    )
+        return (title, "pass", "Enforced (GID 888 absent from current user session)")
+    return (title, "fail", "FAILED! Current user session still holds GID 888 — log out or reboot to isolate browser profile")
 
 
 def _audit_check_15_conflicts() -> Tuple[str, str, str]:
@@ -1031,4 +1073,4 @@ def cmd_test(args: argparse.Namespace) -> int:
         return 1
 
 
-__all__ = ['_audit_check_01_pf_kernel', '_audit_check_02_xray_daemon', '_audit_check_03_happ_decoupling', '_audit_check_04_proxy_ports', '_audit_check_05_remote_dns', '_audit_check_06_direct_ipv4', '_audit_check_07_direct_ipv6', '_audit_check_08_direct_udp_dns', '_audit_check_09_anti_lpe', '_audit_check_10_env_sandbox', '_audit_check_11_dual_mirror_egress', '_audit_check_12_transparent_tun', '_audit_check_13_netwatch_daemon', '_audit_check_14_session_gid888', '_audit_check_15_conflicts', '_audit_check_16_gid888_lan_barrier', '_collect_sensitive_literals', '_run_diag_cmd', '_tail_file_lines', 'cmd_logs', 'cmd_status', 'cmd_test', 'redact_sensitive_text']
+__all__ = ['_resolve_session_user', '_run_outside_vpnguard_gids', '_audit_check_01_pf_kernel', '_audit_check_02_xray_daemon', '_audit_check_03_happ_decoupling', '_audit_check_04_proxy_ports', '_audit_check_05_remote_dns', '_audit_check_06_direct_ipv4', '_audit_check_07_direct_ipv6', '_audit_check_08_direct_udp_dns', '_audit_check_09_anti_lpe', '_audit_check_10_env_sandbox', '_audit_check_11_dual_mirror_egress', '_audit_check_12_transparent_tun', '_audit_check_13_netwatch_daemon', '_audit_check_14_session_gid888', '_audit_check_15_conflicts', '_audit_check_16_gid888_lan_barrier', '_collect_sensitive_literals', '_run_diag_cmd', '_tail_file_lines', 'cmd_logs', 'cmd_status', 'cmd_test', 'redact_sensitive_text']

@@ -107,6 +107,21 @@ static int run_pfctl_query(const char *const args[], char *output, size_t out_le
  * 2. Main ruleset (/etc/pf.conf) references anchor "vpnguard"
  * 3. Anchor "vpnguard" contains active killswitch rules for both group 888 and group 889
  */
+/* True if any line of text starts with prefix (used to spot the permissive captive-portal rule). */
+static int has_line_with_prefix(const char *text, const char *prefix) {
+    size_t plen = strlen(prefix);
+    const char *p = text;
+    while (p && *p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, prefix, plen) == 0) {
+            return 1;
+        }
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+    return 0;
+}
+
 static int verify_pf_anchor_3point(void) {
     char buf[8192];
 
@@ -132,6 +147,15 @@ static int verify_pf_anchor_3point(void) {
         strstr(buf, "block return out quick") == NULL ||
         strstr(buf, "block drop out quick") == NULL) {
         fprintf(stderr, "vpnguard-exec: [!] Check 3 failed: anchor 'vpnguard' rules are missing or inactive!\n");
+        return 0;
+    }
+
+    /* Check 3a: Reject the captive-portal anchor (vpnguard-captive): it blocks GID 888/889 too,
+     * but lacks the utun99 tunnel pass and contains a global "pass out quick all". */
+    if (strstr(buf, "group = 890") == NULL ||
+        strstr(buf, "utun99") == NULL ||
+        has_line_with_prefix(buf, "pass out quick all")) {
+        fprintf(stderr, "vpnguard-exec: [!] Check 3a failed: anchor is the captive-portal profile (or lacks GID 890/utun99 rules)!\n");
         return 0;
     }
 

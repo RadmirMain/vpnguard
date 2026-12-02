@@ -60,6 +60,21 @@ def _set_launchd_service_enabled(service_target: str, enabled: bool) -> None:
         pass
 
 
+def is_captive_pause_active(pause_file: Optional[str] = None) -> bool:
+    """True while a captive-portal pause is active or expired-but-not-yet-resumed.
+
+    The wall-clock ``pause_until`` file is created by ``vpnguard pause`` and removed only
+    when protection is re-armed, so its presence means the PF anchor is the captive
+    profile and daemons MUST NOT be started/restarted on top of it.
+    """
+    target_file = pause_file or PAUSE_UNTIL_FILE
+    try:
+        with open(target_file, "r", encoding="utf-8") as f:
+            return int(f.read().strip()) > 0
+    except Exception:
+        return False
+
+
 _STATE_LOCK_GUARD = threading.Lock()
 
 
@@ -109,7 +124,11 @@ def acquire_state_lock(timeout: float = 15.0, lock_path: Optional[str] = None):
     target = _resolve_state_lock_path(lock_path)
     parent = os.path.dirname(target) or "."
     os.makedirs(parent, exist_ok=True)
-    fd = os.open(target, os.O_CREAT | os.O_RDWR, 0o644)
+    fd = os.open(target, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.fcntl(fd, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)
+    except OSError:
+        pass
     acquired = False
     deadline = time.monotonic() + max(0.1, float(timeout))
     try:
@@ -374,4 +393,4 @@ def _launchctl_start_or_restart(service: str, plist_path: str, timeout: int = 15
         return False, f"launchctl kickstart {service} error: {e}"
 
 
-__all__ = ['_STATE_LOCK_DEPTH', '_STATE_LOCK_FD', '_STATE_LOCK_GUARD', '_launchctl_start_or_restart', '_resolve_state_lock_path', '_set_launchd_service_enabled', '_write_private_validation_file', 'acquire_state_lock', 'atomic_write_text', 'get_or_create_api_secret', 'load_config', 'notify', 'read_desired_state', 'read_stdin_bounded', 'rotate_log_if_needed', 'run_privileged', 'write_desired_state']
+__all__ = ['is_captive_pause_active', '_STATE_LOCK_DEPTH', '_STATE_LOCK_FD', '_STATE_LOCK_GUARD', '_launchctl_start_or_restart', '_resolve_state_lock_path', '_set_launchd_service_enabled', '_write_private_validation_file', 'acquire_state_lock', 'atomic_write_text', 'get_or_create_api_secret', 'load_config', 'notify', 'read_desired_state', 'read_stdin_bounded', 'rotate_log_if_needed', 'run_privileged', 'write_desired_state']
