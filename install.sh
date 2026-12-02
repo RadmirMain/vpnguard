@@ -142,6 +142,10 @@ else
     fi
 fi
 
+# Secret-bearing files (xray.json, servers.json, api_secret, sing-box.json) are created under umask 077
+# so there is never a world-readable window before the explicit chown/chmod below.
+umask 077
+
 # IMPORTANT: Do NOT overwrite /usr/local/etc/vpnguard/xray.json if it exists!
 if [[ ! -f "/usr/local/etc/vpnguard/xray.json" ]]; then
     if [[ -f "${SCRIPT_DIR}/src/xray/xray.json.example" ]]; then
@@ -174,6 +178,8 @@ else
     chmod 600 /usr/local/etc/vpnguard/servers.json 2>/dev/null || true
     echo -e "    ${C_GREEN}✓ Preserved existing /usr/local/etc/vpnguard/servers.json (mode 600)${C_RESET}"
 fi
+
+umask 022
 
 # 4. Locate and install true Mach-O sing-box binary
 echo -e "${C_BOLD}[4/9] Configuring dedicated sing-box TUN daemon binary...${C_RESET}"
@@ -216,6 +222,7 @@ fi
 # 5. Deploy and validate sing-box configuration (built from active rules.json)
 echo -e "${C_BOLD}[5/9] Deploying sing-box configuration (/usr/local/etc/vpnguard/sing-box.json)...${C_RESET}"
 API_SECRET_FILE="/usr/local/etc/vpnguard/api_secret"
+umask 077
 if [[ ! -f "${API_SECRET_FILE}" ]]; then
     python3 -IB -c 'import secrets; print(secrets.token_hex(16))' > "${API_SECRET_FILE}"
 fi
@@ -233,24 +240,25 @@ if [[ ! -f "/usr/local/etc/vpnguard/gid888_lan_allow.txt" ]]; then
     chmod 644 /usr/local/etc/vpnguard/gid888_lan_allow.txt
 fi
 
-python3 -IB -c "
+python3 -IB -c '
 import json, sys, os
-sys.path.insert(0, '${SCRIPT_DIR}/src')
+sys.path.insert(0, sys.argv[1])
 import vpnguard
 rules = vpnguard.DEFAULT_RULES
-if os.path.exists('/usr/local/etc/vpnguard/rules.json'):
-    with open('/usr/local/etc/vpnguard/rules.json', 'r', encoding='utf-8') as rf:
+if os.path.exists("/usr/local/etc/vpnguard/rules.json"):
+    with open("/usr/local/etc/vpnguard/rules.json", "r", encoding="utf-8") as rf:
         rules = json.load(rf)
 ips, port = vpnguard.get_active_relay_endpoint()
 cfg = vpnguard.build_singbox_config(rules, relay_ip=ips or None)
-with open('/usr/local/etc/vpnguard/sing-box.json', 'w', encoding='utf-8') as f:
+with open("/usr/local/etc/vpnguard/sing-box.json", "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2, ensure_ascii=False)
 if ips:
     vpnguard.write_pf_egress_file(ips, port)
 vpnguard.sync_active_server_metadata()
-"
+' "${SCRIPT_DIR}/src"
 chown root:wheel /usr/local/etc/vpnguard/sing-box.json
 chmod 600 /usr/local/etc/vpnguard/sing-box.json
+umask 022
 
 # Validate syntax
 if /usr/local/libexec/vpnguard-singbox check -c /usr/local/etc/vpnguard/sing-box.json; then
@@ -342,6 +350,8 @@ if [[ ! -f "${PF_CONF}.vpnguard.bak" ]]; then
     cp "${PF_CONF}" "${PF_CONF}.vpnguard.bak"
 fi
 
+PF_CONF_TMP="$(mktemp "${PF_CONF}.XXXXXX")"
+trap 'rm -f "${PF_CONF_TMP}"' EXIT
 awk '
 tolower($0) ~ /vpnguard/ { next }
 /^anchor "com\.apple\/\*"/ && !inserted {
@@ -352,17 +362,29 @@ tolower($0) ~ /vpnguard/ { next }
     inserted = 1
 }
 { print }
-' "${PF_CONF}" > "${PF_CONF}.tmp"
-mv "${PF_CONF}.tmp" "${PF_CONF}"
-chmod 644 "${PF_CONF}"
+END {
+    if (!inserted) {
+        print ""
+        print "# VPNGuard anti-leak anchor"
+        print "anchor \"vpnguard\""
+        print "load anchor \"vpnguard\" from \"/etc/pf.anchors/vpnguard\""
+    }
+}
+' "${PF_CONF}" > "${PF_CONF_TMP}"
 
-if pfctl -n -f "${PF_CONF}" &>/dev/null; then
-    pfctl -f "${PF_CONF}" 2>/dev/null || true
+if PF_CHECK_OUT="$(pfctl -n -f "${PF_CONF_TMP}" 2>&1)"; then
+    chmod 644 "${PF_CONF_TMP}"
+    mv "${PF_CONF_TMP}" "${PF_CONF}"
+    if ! PF_LOAD_OUT="$(pfctl -f "${PF_CONF}" 2>&1)"; then
+        echo -e "    ${C_RED}[!] Error: pfctl -f ${PF_CONF} failed: ${PF_LOAD_OUT}${C_RESET}"
+        exit 1
+    fi
     echo -e "    ${C_GREEN}✓ Linked anchor into ${PF_CONF}${C_RESET}"
 else
-    echo -e "    ${C_RED}[!] Error: ${PF_CONF} syntax check failed after anchor insertion!${C_RESET}"
+    echo -e "    ${C_RED}[!] Error: ${PF_CONF} syntax check failed after anchor insertion (original left untouched): ${PF_CHECK_OUT}${C_RESET}"
     exit 1
 fi
+trap - EXIT
 
 # 8. Install CLI, Helper, and Sudoers rules
 echo -e "${C_BOLD}[8/9] Installing CLI and configuring hardened sudoers (zero wildcards)...${C_RESET}"

@@ -164,11 +164,20 @@ public final class GitHubReleaseUpdater: ObservableObject {
         isSyncingBackend = true
         defer { isSyncingBackend = false }
 
-        let escaped = installScriptUrl.path.replacingOccurrences(of: "\"", with: "\\\"")
-        let appleScript = "do shell script \"cd / && \\\"\(escaped)\\\" --backend-only\" with administrator privileges"
+        // Path is passed as argv (never interpolated into AppleScript/shell source) and quoted by AppleScript.
+        let scriptPath = installScriptUrl.path
+        let appleScriptLines = [
+            "on run argv",
+            "do shell script \"cd / && \" & quoted form of (item 1 of argv) & \" --backend-only\" with administrator privileges",
+            "end run"
+        ]
+        var osascriptArgs: [String] = []
+        for line in appleScriptLines { osascriptArgs += ["-e", line] }
+        osascriptArgs += ["--", scriptPath]
+        let finalArgs = osascriptArgs
 
         let exitCode = await Task.detached(priority: .userInitiated) {
-            Self.runProcess("/usr/bin/osascript", args: ["-e", appleScript])
+            Self.runProcess("/usr/bin/osascript", args: finalArgs)
         }.value
 
         checkBundledBackendSync()

@@ -4,6 +4,7 @@ Tests for fail-safe Wi-Fi pause timer helpers and state cleanup in vpnguard.py.
 """
 import argparse
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -330,6 +331,37 @@ utun99: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500
             self.assertFalse(os.path.exists(pid_file))
             self.assertTrue(os.path.exists(log_pf))
             notify_mock.assert_called_once()
+
+    def test_pause_watcher_argv_executes_real_entrypoint(self):
+        import stat
+        import subprocess
+        argv = vg_lifecycle._pause_watcher_argv()
+        self.assertEqual(argv[1], "-EsB")
+        self.assertEqual(os.path.basename(argv[2]), "vpnguard.py")
+        self.assertEqual(argv[-1], "pause-watcher")
+        self.assertTrue(os.path.isfile(argv[2]))
+        # Execute the exact formed argv (plus --help so the watcher loop does not start):
+        # proves the entrypoint imports and routes the subcommand instead of ImportError.
+        result = subprocess.run(argv + ["--help"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pause-watcher", result.stdout)
+        self.assertNotIn("ImportError", result.stderr)
+
+    def test_cmd_pause_popen_uses_entrypoint_argv(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_proc = mock.MagicMock()
+            fake_proc.pid = 51516
+            with mock.patch.object(vg_lifecycle, "RUN_DIR", tmpdir), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_UNTIL_FILE", os.path.join(tmpdir, "pause_until")), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_TOKEN_FILE", os.path.join(tmpdir, "pause_token")), \
+                 mock.patch.object(vg_lifecycle, "PAUSE_WATCHER_PID_FILE", os.path.join(tmpdir, "pause_watcher.pid")), \
+                 mock.patch("os.geteuid", return_value=0), \
+                 mock.patch.object(vg_lifecycle, "_open_watcher_stderr", return_value=subprocess.DEVNULL), \
+                 mock.patch.object(vg_lifecycle, "_enter_captive_portal_mode"), \
+                 mock.patch.object(vg_lifecycle, "_is_pause_watcher_alive", return_value=None), \
+                 mock.patch("subprocess.Popen", return_value=fake_proc) as popen_mock:
+                self.assertEqual(vpnguard.cmd_pause(argparse.Namespace(seconds=300)), 0)
+            self.assertEqual(popen_mock.call_args[0][0], vg_lifecycle._pause_watcher_argv())
 
 
 if __name__ == "__main__":

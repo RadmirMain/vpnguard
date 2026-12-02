@@ -182,7 +182,7 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
 
     cfg = {
         "log": {
-            "level": "info",
+            "level": "warn",
             "timestamp": True
         },
         "dns": {

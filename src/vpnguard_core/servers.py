@@ -462,6 +462,7 @@ def load_servers_store(store_path: Optional[str] = None) -> Dict[str, Any]:
     """Load server profiles from servers.json, migrating active xray.json if empty."""
     target_path = store_path or SERVERS_FILE_PATH
     store = None
+    changed = False
     if os.path.exists(target_path):
         try:
             with open(target_path, "r", encoding="utf-8") as f:
@@ -482,16 +483,20 @@ def load_servers_store(store_path: Optional[str] = None) -> Dict[str, Any]:
             migrated = parse_xray_server_json(primary_cfg, default_name="Основной сервер")
             store["servers"] = [migrated]
             store["activeId"] = migrated["id"]
+            changed = True
         except Exception as e:
             print(f"[!] Warning migrating {XRAY_CONF_PATH}: {e}", file=sys.stderr)
 
     if not store.get("activeId") and store.get("servers"):
         store["activeId"] = store["servers"][0]["id"]
+        changed = True
 
-    try:
-        save_servers_store(store, target_path)
-    except Exception:
-        pass
+    # Reads are side-effect free: persist only after a real migration/normalisation.
+    if changed:
+        try:
+            save_servers_store(store, target_path)
+        except Exception:
+            pass
 
     return store
 
@@ -500,20 +505,11 @@ def save_servers_store(store: Dict[str, Any], store_path: Optional[str] = None) 
     """Save server profiles to servers.json with mode 600 and root:wheel ownership."""
     target_path = store_path or SERVERS_FILE_PATH
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
-    tmp_path = f"{target_path}.tmp_{os.getpid()}_{secrets.token_hex(4)}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(store, f, indent=2, ensure_ascii=False)
-    os.chmod(tmp_path, 0o600)
-    if os.geteuid() == 0:
-        try:
-            shutil.chown(tmp_path, user="root", group="wheel")
-        except Exception:
-            pass
-    os.replace(tmp_path, target_path)
-    try:
-        os.chmod(target_path, 0o600)
-    except Exception:
-        pass
+    atomic_write_text(
+        target_path,
+        json.dumps(store, indent=2, ensure_ascii=False),
+        mode=0o600,
+    )
     if target_path == SERVERS_FILE_PATH:
         sync_active_server_metadata(store)
 

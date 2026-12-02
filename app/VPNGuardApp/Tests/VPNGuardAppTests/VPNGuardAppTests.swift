@@ -628,6 +628,22 @@ final class VPNGuardAppTests: XCTestCase {
         )
         XCTAssertEqual(clamped.origin.y, 0)
         XCTAssertEqual(clamped.height, 1000)
+
+        // Measured SwiftUI size must override stale larger AppKit fittingSize and lock width
+        let resolvedFromMeasured = MenuBarPopoverGeometry.resolvedContentSize(
+            measured: CGSize(width: 340, height: 154.2),
+            fitting: CGSize(width: 360, height: 320),
+            fixedWidth: VGComponentTokens.Popover.width
+        )
+        XCTAssertEqual(resolvedFromMeasured, NSSize(width: VGComponentTokens.Popover.width, height: 155))
+
+        // Falls back to fittingSize with fixedWidth when measured size is not yet populated
+        let resolvedFromFitting = MenuBarPopoverGeometry.resolvedContentSize(
+            measured: .zero,
+            fitting: CGSize(width: 350, height: 180.4),
+            fixedWidth: VGComponentTokens.Popover.width
+        )
+        XCTAssertEqual(resolvedFromFitting, NSSize(width: VGComponentTokens.Popover.width, height: 181))
     }
 
     func testLanAllowValidatorAndStatusDecoding() throws {

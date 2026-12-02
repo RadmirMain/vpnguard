@@ -77,7 +77,7 @@ public final class VPNGuardService {
     public static func sanitizeCLIError(_ raw: String, fallback: String) -> String {
         let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedRaw.isEmpty {
-            cliLogger.error("CLI error output: \(trimmedRaw, privacy: .public)")
+            cliLogger.error("CLI error output: \(trimmedRaw, privacy: .private)")
         }
 
         // Strip ANSI escape codes

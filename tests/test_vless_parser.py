@@ -190,6 +190,29 @@ class TestVlessParser(unittest.TestCase):
         self.assertTrue(len(rules) >= 1)
         self.assertEqual(rules[0]["outboundTag"], "proxy")
 
+    def test_load_servers_store_is_read_only_without_migration(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store_file = os.path.join(tmpdir, "servers.json")
+            vpnguard.load_servers_store(store_file)
+            self.assertFalse(os.path.exists(store_file))
+
+            with open(store_file, "w", encoding="utf-8") as f:
+                f.write('{"activeId": "a", "servers": [{"id": "a"}]}')
+            before = os.stat(store_file).st_mtime_ns
+            vpnguard.load_servers_store(store_file)
+            self.assertEqual(os.stat(store_file).st_mtime_ns, before)
+
+    def test_save_servers_store_creates_file_with_mode_600(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store_file = os.path.join(tmpdir, "servers.json")
+            old_umask = os.umask(0o022)
+            try:
+                vpnguard.save_servers_store({"activeId": "", "servers": []}, store_file)
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(os.stat(store_file).st_mode & 0o777, 0o600)
+            self.assertEqual([n for n in os.listdir(tmpdir) if ".tmp_" in n], [])
+
     def test_servers_store_lifecycle(self):
         """Verify profile store saving, loading, adding, deleting, and active protection."""
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -407,6 +407,23 @@ def cmd_off(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pause_watcher_argv() -> List[str]:
+    """argv that launches the pause watcher via the real CLI entrypoint (vpnguard.py)."""
+    entrypoint = os.path.join(SCRIPT_DIR, "vpnguard.py")
+    return [sys.executable, "-EsB", entrypoint, "pause-watcher"]
+
+
+def _open_watcher_stderr():
+    """Append watcher startup errors to the root-only CLI log (fallback: DEVNULL)."""
+    if os.geteuid() == 0:
+        try:
+            fd = os.open("/var/log/vpnguard-cli.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            return os.fdopen(fd, "ab")
+        except OSError:
+            pass
+    return subprocess.DEVNULL
+
+
 def cmd_pause(args: argparse.Namespace) -> int:
     """Temporarily disable protection for <seconds> with a fail-safe background auto-resume watcher."""
     if os.geteuid() != 0:
@@ -435,13 +452,18 @@ def cmd_pause(args: argparse.Namespace) -> int:
 
             watcher_pid = _is_pause_watcher_alive()
             if watcher_pid is None:
-                proc = subprocess.Popen(
-                    [sys.executable, "-sB", os.path.realpath(__file__), "pause-watcher"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
+                watcher_err = _open_watcher_stderr()
+                try:
+                    proc = subprocess.Popen(
+                        _pause_watcher_argv(),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=watcher_err,
+                        start_new_session=True,
+                    )
+                finally:
+                    if watcher_err is not subprocess.DEVNULL:
+                        watcher_err.close()
                 watcher_pid = proc.pid
                 atomic_write_text(PAUSE_WATCHER_PID_FILE, f"{watcher_pid}\n", mode=0o644)
     except (TimeoutError, RuntimeError) as e:

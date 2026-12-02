@@ -8,6 +8,7 @@ public struct MenuBarExtraView: View {
 
     @State private var isServerListExpanded = false
     @State private var offSelectionBannerText: String?
+    @State private var popoverContentSize: CGSize = .zero
 
     var onOpenSettings: () -> Void
 
@@ -60,7 +61,22 @@ public struct MenuBarExtraView: View {
         .frame(width: VGComponentTokens.Popover.width)
         .fixedSize(horizontal: false, vertical: true)
         .background(VGTokens.Colors.backgroundContent)
-        .background(MenuBarWindowAnchor())
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        if popoverContentSize != geo.size {
+                            popoverContentSize = geo.size
+                        }
+                    }
+                    .onChange(of: geo.size) { _, newSize in
+                        if popoverContentSize != newSize {
+                            popoverContentSize = newSize
+                        }
+                    }
+            }
+        )
+        .background(MenuBarWindowAnchor(targetContentSize: popoverContentSize))
         .onChange(of: vm.servers.count) { _, newCount in
             if newCount <= 1 {
                 isServerListExpanded = false
@@ -320,9 +336,7 @@ public struct MenuBarExtraView: View {
                             }
                         }
                     }
-                    withAnimation(VGTokens.Motion.snappy(reduceMotion: reduceMotion)) {
-                        isServerListExpanded = false
-                    }
+                    isServerListExpanded = false
                 }
             }
         } label: {
@@ -448,6 +462,20 @@ public struct MenuBarExtraView: View {
 
 /// Pure geometry helper for sizing and anchoring the MenuBarExtra(.window) frame below the menu bar.
 enum MenuBarPopoverGeometry {
+    static func resolvedContentSize(
+        measured: CGSize,
+        fitting: CGSize?,
+        fixedWidth: CGFloat
+    ) -> NSSize? {
+        if measured.width > 20, measured.height > 20 {
+            return NSSize(width: fixedWidth, height: ceil(measured.height))
+        }
+        if let fitting, fitting.width > 20, fitting.height > 20 {
+            return NSSize(width: fixedWidth, height: ceil(fitting.height))
+        }
+        return nil
+    }
+
     static func anchoredFrame(
         currentFrame: NSRect,
         targetFrameSize: NSSize,
@@ -466,23 +494,49 @@ enum MenuBarPopoverGeometry {
 }
 
 /// Keeps the MenuBarExtra(.window) top edge pinned below the menu bar and forces the window
-/// to shrink/grow to match SwiftUI's `fittingSize` so no transparent gaps appear.
+/// to shrink/grow to match SwiftUI's measured content size so no stale gaps or wide borders remain.
 private struct MenuBarWindowAnchor: NSViewRepresentable {
+    let targetContentSize: CGSize
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
+    func makeNSView(context: Context) -> AnchorNSView {
+        let view = AnchorNSView(frame: .zero)
+        let coordinator = context.coordinator
+        coordinator.targetContentSize = targetContentSize
+        view.onWindowOrLayoutChange = { [weak coordinator, weak view] in
+            guard let coordinator, let view else { return }
+            coordinator.attach(to: view.window)
+            coordinator.scheduleReanchor()
+        }
         DispatchQueue.main.async {
-            context.coordinator.attach(to: view.window)
-            context.coordinator.reanchorIfNeeded()
+            coordinator.attach(to: view.window)
+            coordinator.reanchorIfNeeded()
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            context.coordinator.attach(to: nsView.window)
-            context.coordinator.reanchorIfNeeded()
+    func updateNSView(_ nsView: AnchorNSView, context: Context) {
+        context.coordinator.targetContentSize = targetContentSize
+        context.coordinator.attach(to: nsView.window)
+        context.coordinator.reanchorIfNeeded()
+        context.coordinator.scheduleReanchor()
+    }
+
+    final class AnchorNSView: NSView {
+        var onWindowOrLayoutChange: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowOrLayoutChange?()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = abs(frame.width - newSize.width) > 0.5 || abs(frame.height - newSize.height) > 0.5
+            super.setFrameSize(newSize)
+            if changed {
+                onWindowOrLayoutChange?()
+            }
         }
     }
 
@@ -492,6 +546,8 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
         private var anchorMaxY: CGFloat?
         private var lastScreenID: ObjectIdentifier?
         private var isAdjustingFrame = false
+        private var pendingReanchor = false
+        var targetContentSize: CGSize = .zero
 
         deinit {
             removeObservers()
@@ -528,6 +584,7 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
                 win.backgroundColor = NSColor(VGTokens.Colors.backgroundContent)
                 self.resetAnchor(for: win)
                 self.reanchorIfNeeded()
+                self.scheduleReanchor()
             })
             observers.append(nc.addObserver(
                 forName: NSWindow.didChangeScreenNotification,
@@ -538,6 +595,16 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
                 self.resetAnchor(for: win)
                 self.reanchorIfNeeded()
             })
+        }
+
+        func scheduleReanchor() {
+            guard !pendingReanchor else { return }
+            pendingReanchor = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pendingReanchor = false
+                self.reanchorIfNeeded()
+            }
         }
 
         private func resetAnchor(for window: NSWindow) {
@@ -564,14 +631,24 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
             let frame = window.frame
             var targetFrameSize = frame.size
 
-            if let contentView = window.contentView {
-                contentView.layoutSubtreeIfNeeded()
-                let fitting = contentView.fittingSize
-                if fitting.width > 20, fitting.height > 20 {
-                    let fittedFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: fitting)).size
-                    if abs(fittedFrameSize.width - frame.width) > 1.0 || abs(fittedFrameSize.height - frame.height) > 1.0 {
-                        targetFrameSize = fittedFrameSize
-                    }
+            window.contentView?.layoutSubtreeIfNeeded()
+            let fitting = window.contentView?.fittingSize
+            if let desiredContentSize = MenuBarPopoverGeometry.resolvedContentSize(
+                measured: targetContentSize,
+                fitting: fitting,
+                fixedWidth: VGComponentTokens.Popover.width
+            ) {
+                let fittedFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: desiredContentSize)).size
+                if abs(fittedFrameSize.width - frame.width) > 1.0 || abs(fittedFrameSize.height - frame.height) > 1.0 {
+                    targetFrameSize = fittedFrameSize
+                }
+
+                // Unlock minSize/contentMinSize if AppKit/NSHostingView cached a larger expanded minimum.
+                if window.contentMinSize.width > desiredContentSize.width || window.contentMinSize.height > desiredContentSize.height {
+                    window.contentMinSize = NSSize(
+                        width: min(window.contentMinSize.width, desiredContentSize.width),
+                        height: min(window.contentMinSize.height, desiredContentSize.height)
+                    )
                 }
             }
 
@@ -581,6 +658,13 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
                 anchorMaxY: anchorMaxY,
                 visibleFrame: visible
             )
+
+            if window.minSize.width > desired.width || window.minSize.height > desired.height {
+                window.minSize = NSSize(
+                    width: min(window.minSize.width, desired.width),
+                    height: min(window.minSize.height, desired.height)
+                )
+            }
 
             let sizeChanged = abs(desired.width - frame.width) > 1.0 || abs(desired.height - frame.height) > 1.0
             let originChanged = abs(desired.origin.y - frame.origin.y) > 0.5 && (sizeChanged || abs(frame.maxY - min(anchorMaxY ?? (visible.maxY - 4), visible.maxY)) > 2.0)

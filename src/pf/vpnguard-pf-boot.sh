@@ -95,6 +95,7 @@ if [[ -f "${PF_CONF}" ]]; then
 
     if [[ "${NEEDS_REORDER}" == "1" ]]; then
         log "Restoring and re-ordering anchor in ${PF_CONF}..."
+        PF_CONF_TMP="$(mktemp "${PF_CONF}.XXXXXX")"
         awk '
         tolower($0) ~ /vpnguard/ { next }
         /^anchor "com\.apple\/\*"/ && !inserted {
@@ -105,10 +106,26 @@ if [[ -f "${PF_CONF}" ]]; then
             inserted = 1
         }
         { print }
-        ' "${PF_CONF}" > "${PF_CONF}.tmp"
-        mv "${PF_CONF}.tmp" "${PF_CONF}"
-        chmod 644 "${PF_CONF}"
-        pfctl -f "${PF_CONF}" 2>/dev/null || true
+        END {
+            if (!inserted) {
+                print ""
+                print "# VPNGuard anti-leak anchor"
+                print "anchor \"vpnguard\""
+                print "load anchor \"vpnguard\" from \"/etc/pf.anchors/vpnguard\""
+            }
+        }
+        ' "${PF_CONF}" > "${PF_CONF_TMP}"
+        if ! PF_CHECK_OUT="$(pfctl -n -f "${PF_CONF_TMP}" 2>&1)"; then
+            log "Error: regenerated ${PF_CONF} failed pfctl -n (${PF_CHECK_OUT}); original left untouched."
+            rm -f "${PF_CONF_TMP}"
+            exit 1
+        fi
+        chmod 644 "${PF_CONF_TMP}"
+        mv "${PF_CONF_TMP}" "${PF_CONF}"
+        if ! PF_LOAD_OUT="$(pfctl -f "${PF_CONF}" 2>&1)"; then
+            log "Error: pfctl -f ${PF_CONF} failed: ${PF_LOAD_OUT}"
+            exit 1
+        fi
         log "Reloaded ${PF_CONF}"
     fi
 fi

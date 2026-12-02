@@ -380,8 +380,10 @@ def main() -> int:
             try:
                 cli_log = "/var/log/vpnguard-cli.log"
                 rotate_log_if_needed(cli_log)
-                with open(cli_log, "a", encoding="utf-8") as lf:
-                    lf.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n{tb_text}")
+                fd = os.open(cli_log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as lf:
+                    lf.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n{redact_sensitive_text(tb_text)}")
             except Exception:
                 pass
         print(f"{C_RED}[!] Internal error: {type(exc).__name__}: {exc}{C_RESET}", file=sys.stderr)

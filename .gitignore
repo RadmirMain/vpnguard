@@ -36,3 +36,4 @@ app/VPNGuardApp/VPNGuard.app/
 # Scratch files
 *.bak
 *.tmp
+AUDIT_REPORT.md
