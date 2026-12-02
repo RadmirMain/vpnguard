@@ -71,7 +71,7 @@ public struct DiagnosticsView: View {
         VStack(spacing: 0) {
             VGPageHeader(
                 title: "Диагностика и логи",
-                subtitle: "15-точечный аудит утечек и санитизированные логи сервисов"
+                subtitle: "16-точечный аудит утечек и санитизированные логи сервисов"
             ) {
                 HStack(spacing: 10) {
                     SakugaTabs(
@@ -131,7 +131,7 @@ public struct DiagnosticsView: View {
         }
     }
 
-    // MARK: - 15-Point Audit Checklist
+    // MARK: - 16-Point Audit Checklist
     private var auditSection: some View {
         VGCard(padding: 18) {
             VStack(alignment: .leading, spacing: 14) {
@@ -149,7 +149,7 @@ public struct DiagnosticsView: View {
                 }
 
                 if vm.isRunningAudit {
-                    SakugaProgress(label: "Выполняется 15-точечный аудит утечек…")
+                    SakugaProgress(label: "Выполняется 16-точечный аудит утечек…")
                 }
 
                 if currentSessionHoldsGid888() {
@@ -217,7 +217,7 @@ public struct DiagnosticsView: View {
                         Image(systemName: "info.circle")
                             .foregroundStyle(VGTokens.Colors.textSecondary)
                             .accessibilityHidden(true)
-                        Text("Нажмите «Проверить утечки», чтобы выполнить 15 активных тестов изоляции.")
+                        Text("Нажмите «Проверить утечки», чтобы выполнить 16 активных тестов изоляции.")
                             .font(VGTokens.Typography.caption)
                             .foregroundStyle(VGTokens.Colors.textSecondary)
                         Spacer()

@@ -602,4 +602,99 @@ final class VPNGuardAppTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(forwardedChanges, 1)
         cancellable.cancel()
     }
+
+    func testMenuBarPopoverGeometryShrinksWithPinnedTop() {
+        let visible = NSRect(x: 0, y: 0, width: 1440, height: 875)
+        let expandedFrame = NSRect(x: 900, y: 551, width: 316, height: 320)
+        // Shrinking from 320pt down to 155pt must keep maxY anchored at 871 (875 - 4)
+        let shrunk = MenuBarPopoverGeometry.anchoredFrame(
+            currentFrame: expandedFrame,
+            targetFrameSize: NSSize(width: 316, height: 155),
+            anchorMaxY: 871,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(shrunk.origin.x, 900)
+        XCTAssertEqual(shrunk.width, 316)
+        XCTAssertEqual(shrunk.height, 155)
+        XCTAssertEqual(shrunk.maxY, 871)
+        XCTAssertEqual(shrunk.origin.y, 716)
+
+        // Clamps to visible.minY if target height exceeds available vertical space
+        let clamped = MenuBarPopoverGeometry.anchoredFrame(
+            currentFrame: expandedFrame,
+            targetFrameSize: NSSize(width: 316, height: 1000),
+            anchorMaxY: 871,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(clamped.origin.y, 0)
+        XCTAssertEqual(clamped.height, 1000)
+    }
+
+    func testLanAllowValidatorAndStatusDecoding() throws {
+        XCTAssertTrue(LanAllowValidator.isValidRFC1918HostIP("10.0.0.1"))
+        XCTAssertTrue(LanAllowValidator.isValidRFC1918HostIP("172.16.0.5"))
+        XCTAssertTrue(LanAllowValidator.isValidRFC1918HostIP("172.31.255.254"))
+        XCTAssertTrue(LanAllowValidator.isValidRFC1918HostIP("192.168.1.1"))
+
+        XCTAssertFalse(LanAllowValidator.isValidRFC1918HostIP("8.8.8.8"))
+        XCTAssertFalse(LanAllowValidator.isValidRFC1918HostIP("127.0.0.1"))
+        XCTAssertFalse(LanAllowValidator.isValidRFC1918HostIP("169.254.1.1"))
+        XCTAssertFalse(LanAllowValidator.isValidRFC1918HostIP("172.32.0.1"))
+        XCTAssertFalse(LanAllowValidator.isValidRFC1918HostIP("192.168.1.0/24"))
+        XCTAssertFalse(LanAllowValidator.isValidRFC1918HostIP("google.com"))
+
+        let json = """
+        {
+          "enabled": true,
+          "hosts": [
+            {"ip": "192.168.1.1", "label": "Роутер"},
+            {"ip": "192.168.1.50", "label": "ТВ"}
+          ],
+          "activePfIps": ["192.168.1.1", "192.168.1.50"],
+          "default_gateway": "192.168.1.1"
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(LanAllowStatus.self, from: json)
+        XCTAssertTrue(decoded.enabled)
+        XCTAssertEqual(decoded.hosts.count, 2)
+        XCTAssertEqual(decoded.defaultGateway, "192.168.1.1")
+        XCTAssertEqual(decoded.activePfIps, ["192.168.1.1", "192.168.1.50"])
+    }
+
+    func testLanDiscoverResponseDecodesDevices() throws {
+        let json = """
+        {
+          "interface": "en0",
+          "subnet": "192.168.1.0/24",
+          "devices": [
+            {
+              "ip": "192.168.1.1",
+              "mac": "50:ff:20:ab:b8:90",
+              "hostname": null,
+              "vendor": "Keenetic",
+              "services": ["Web", "SSH"],
+              "suggested_label": "Роутер (Keenetic)",
+              "is_gateway": true
+            },
+            {
+              "ip": "192.168.1.50",
+              "mac": "24:0a:c4:11:22:33",
+              "hostname": "esp32-lamp",
+              "vendor": "Espressif",
+              "services": ["ADB"],
+              "suggested_label": "esp32-lamp (ADB)",
+              "is_gateway": false
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(LanDiscoverResponse.self, from: json)
+        XCTAssertEqual(decoded.interface, "en0")
+        XCTAssertEqual(decoded.subnet, "192.168.1.0/24")
+        XCTAssertEqual(decoded.devices.count, 2)
+        XCTAssertTrue(decoded.devices[0].isGateway)
+        XCTAssertEqual(decoded.devices[0].suggestedLabel, "Роутер (Keenetic)")
+        XCTAssertEqual(decoded.devices[1].hostname, "esp32-lamp")
+        XCTAssertEqual(decoded.devices[1].services, ["ADB"])
+    }
 }

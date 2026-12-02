@@ -36,6 +36,9 @@ class TestPFSyntax(unittest.TestCase):
         self.assertIn("pass quick on lo0", res.stdout)
         self.assertIn("pass quick on utun99", res.stdout)
         self.assertIn("port = 53", res.stdout)
+        self.assertIn("port = 853", res.stdout)
+        self.assertIn("gid888_lan_allow", res.stdout)
+        self.assertIn("255.255.255.255", res.stdout)
         self.assertIn("fe80::/10", res.stdout)
         self.assertIn("ipv6-icmp", res.stdout)
 

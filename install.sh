@@ -227,6 +227,11 @@ if [[ ! -f "/usr/local/etc/vpnguard/rules.json" ]] && [[ -f "${SCRIPT_DIR}/src/r
     chown root:wheel /usr/local/etc/vpnguard/rules.json
     chmod 644 /usr/local/etc/vpnguard/rules.json
 fi
+if [[ ! -f "/usr/local/etc/vpnguard/gid888_lan_allow.txt" ]]; then
+    : > /usr/local/etc/vpnguard/gid888_lan_allow.txt
+    chown root:wheel /usr/local/etc/vpnguard/gid888_lan_allow.txt
+    chmod 644 /usr/local/etc/vpnguard/gid888_lan_allow.txt
+fi
 
 python3 -IB -c "
 import json, sys, os
@@ -409,6 +414,9 @@ Defaults:%admin env_reset
     /usr/local/bin/vpnguard status --json --fast, \
     /usr/local/bin/vpnguard rules get, \
     /usr/local/bin/vpnguard rules apply --stdin, \
+    /usr/local/bin/vpnguard lan status --json, \
+    /usr/local/bin/vpnguard lan discover --json, \
+    /usr/local/bin/vpnguard lan apply --stdin, \
     /usr/local/bin/vpnguard server list, \
     /usr/local/bin/vpnguard server list --json, \
     /usr/local/bin/vpnguard server ping --json, \

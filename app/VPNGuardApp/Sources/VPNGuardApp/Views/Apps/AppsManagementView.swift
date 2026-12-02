@@ -54,6 +54,10 @@ public struct AppsManagementView: View {
 
             Divider().opacity(0.5)
 
+            LanAllowSectionCard(vm: vm)
+                .padding(.horizontal, VGTokens.Spacing.pagePadding)
+                .padding(.top, 12)
+
             if vm.rules.apps.isEmpty {
                 VGEmptyStateView(
                     icon: "app.badge.checkmark",

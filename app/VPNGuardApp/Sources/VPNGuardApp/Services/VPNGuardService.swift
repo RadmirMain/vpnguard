@@ -222,6 +222,50 @@ public final class VPNGuardService {
         }
     }
 
+    // MARK: - GID 888 LAN Allowlist (via stdin)
+    public func fetchLanAllowStatus() async throws -> LanAllowStatus {
+        let result = await executor.execute(arguments: ["lan", "status", "--json"], timeout: 15.0)
+        guard result.isSuccess, let data = result.stdout.data(using: .utf8) else {
+            throw VPNGuardError.commandFailed(
+                Self.sanitizeCLIError(result.stderr.isEmpty ? result.stdout : result.stderr, fallback: "Не удалось получить статус LAN-доступа")
+            )
+        }
+        do {
+            return try jsonDecoder.decode(LanAllowStatus.self, from: data)
+        } catch {
+            throw VPNGuardError.decodingError("Ошибка парсинга lan status: \(error.localizedDescription)")
+        }
+    }
+
+    public func applyLanAllow(_ payload: LanAllowApplyPayload) async throws -> LanAllowApplyResponse {
+        let data = try jsonEncoder.encode(payload)
+        let result = await executor.execute(arguments: ["lan", "apply", "--stdin"], stdinData: data, timeout: 20.0)
+        guard result.isSuccess, let respData = result.stdout.data(using: .utf8) else {
+            let errorDetails = result.stderr.isEmpty ? result.stdout : result.stderr
+            throw VPNGuardError.commandFailed(Self.sanitizeCLIError(errorDetails, fallback: "Не удалось обновить LAN-доступ"))
+        }
+        do {
+            return try jsonDecoder.decode(LanAllowApplyResponse.self, from: respData)
+        } catch {
+            return LanAllowApplyResponse(status: "ok", enabled: payload.enabled, hosts: payload.hosts, activePfIps: [])
+        }
+    }
+
+    public func discoverLanDevices() async throws -> LanDiscoverResponse {
+        let result = await executor.execute(arguments: ["lan", "discover", "--json"], timeout: 10.0)
+        guard result.isSuccess, let data = result.stdout.data(using: .utf8) else {
+            let errorDetails = result.stderr.isEmpty ? result.stdout : result.stderr
+            throw VPNGuardError.commandFailed(
+                Self.sanitizeCLIError(errorDetails, fallback: "Не удалось выполнить поиск устройств в Wi-Fi")
+            )
+        }
+        do {
+            return try jsonDecoder.decode(LanDiscoverResponse.self, from: data)
+        } catch {
+            throw VPNGuardError.decodingError("Ошибка парсинга lan discover: \(error.localizedDescription)")
+        }
+    }
+
     // MARK: - Server Update (via stdin)
     public func updateServer(xrayConfigText: String) async throws -> String {
         guard let data = xrayConfigText.data(using: .utf8),

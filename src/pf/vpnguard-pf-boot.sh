@@ -9,6 +9,7 @@ DESIRED_STATE_FILE="/var/db/vpnguard/desired_state"
 ANCHOR_FILE="/etc/pf.anchors/vpnguard"
 CAPTIVE_ANCHOR_FILE="/etc/pf.anchors/vpnguard-captive"
 EGRESS_FILE="/usr/local/etc/vpnguard/pf.egress.conf"
+LAN_ALLOW_TXT="/usr/local/etc/vpnguard/gid888_lan_allow.txt"
 XRAY_CONF="/usr/local/etc/vpnguard/xray.json"
 LOG_FILE="/var/log/vpnguard.log"
 
@@ -122,6 +123,7 @@ if [[ "${ACTION}" == "captive" ]]; then
     fi
     if CAPTIVE_OUT=$(pfctl -a vpnguard -f "${CAPTIVE_ANCHOR_FILE}" 2>&1); then
         [[ -n "${CAPTIVE_OUT}" ]] && log "pfctl captive anchor: ${CAPTIVE_OUT}"
+        pfctl -a vpnguard -t gid888_lan_allow -T flush 2>/dev/null || true
         log "Captive Portal anchor 'vpnguard-captive' loaded (GID 888/889/890 blocked, PF token preserved)."
         echo "VPNGuard Captive Portal PF rules initialized."
         exit 0
@@ -143,6 +145,20 @@ if ANCHOR_OUT=$(pfctl -a vpnguard -f "${ANCHOR_FILE}" 2>&1); then
 else
     log "Error: failed to load anchor 'vpnguard': ${ANCHOR_OUT}"
     exit 1
+fi
+
+# 2b. Sync optional GID 888 LAN allowlist table (always flush if missing or empty)
+if [[ -s "${LAN_ALLOW_TXT}" ]]; then
+    if LAN_OUT=$(pfctl -a vpnguard -t gid888_lan_allow -T replace -f "${LAN_ALLOW_TXT}" 2>&1); then
+        [[ -n "${LAN_OUT}" ]] && log "pfctl gid888_lan_allow: ${LAN_OUT}"
+        log "Table 'gid888_lan_allow' loaded from ${LAN_ALLOW_TXT}."
+    else
+        log "Warning: failed to load gid888_lan_allow from ${LAN_ALLOW_TXT}: ${LAN_OUT}; flushing table."
+        pfctl -a vpnguard -t gid888_lan_allow -T flush 2>/dev/null || true
+    fi
+else
+    pfctl -a vpnguard -t gid888_lan_allow -T flush 2>/dev/null || true
+    log "Table 'gid888_lan_allow' flushed (Zero-LAN)."
 fi
 
 # 3. Load dynamic egress sub-anchor (vpnguard/egress) for GID 889

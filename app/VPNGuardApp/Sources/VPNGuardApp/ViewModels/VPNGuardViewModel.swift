@@ -11,6 +11,7 @@ public final class VPNGuardViewModel: ObservableObject {
     public private(set) var pauseController: PauseSessionController!
     public private(set) var rulesStore: RulesStore!
     public private(set) var serverFailoverController: ServerFailoverController!
+    public private(set) var lanAllowController: LanAllowController!
 
     // MARK: - Published Core State
     @Published public var status: SystemStatus = .initial
@@ -83,6 +84,13 @@ public final class VPNGuardViewModel: ObservableObject {
     }
     public var failoverCooldownUntil: Date? { serverFailoverController.failoverCooldownUntil }
     public var isRunningFailover: Bool { serverFailoverController.isRunningFailover }
+
+    public var lanAllowStatus: LanAllowStatus { lanAllowController.status }
+    public var isApplyingLanAllow: Bool { lanAllowController.isApplying }
+    public var discoveredLanDevices: [LanDiscoveredDevice] { lanAllowController.discoveredDevices }
+    public var discoveredLanSubnet: String? { lanAllowController.discoveredSubnet }
+    public var isDiscoveringLanDevices: Bool { lanAllowController.isDiscovering }
+    public var hasDiscoveredLanDevices: Bool { lanAllowController.hasDiscoveredOnce }
 
     // Services & Timers
     private let service = VPNGuardService.shared
@@ -225,6 +233,13 @@ public final class VPNGuardViewModel: ObservableObject {
             }
         )
 
+        self.lanAllowController = LanAllowController(
+            service: service,
+            onToast: { [weak self] msg, isError in
+                self?.showToast(msg, isError: isError)
+            }
+        )
+
         // Forward child ObservableObject changes so SwiftUI views observing VPNGuardViewModel re-render reliably
         diagnosticsController.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -236,6 +251,9 @@ public final class VPNGuardViewModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         serverFailoverController.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        lanAllowController.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
@@ -252,9 +270,10 @@ public final class VPNGuardViewModel: ObservableObject {
             await self.refreshStatus(fast: true)
             async let rulesTask: () = self.loadRules()
             async let serversTask: () = self.loadServers()
+            async let lanTask: () = self.loadLanAllowStatus()
             async let healthTask: () = self.runTunnelHealthCheck(allowFailover: false)
             async let updateTask: () = GitHubReleaseUpdater.shared.checkIfDailyDue()
-            _ = await (rulesTask, serversTask, healthTask, updateTask)
+            _ = await (rulesTask, serversTask, lanTask, healthTask, updateTask)
             if self.isProtectionActive {
                 self.scheduleBackgroundExitIPResolution()
             }
@@ -581,6 +600,35 @@ public final class VPNGuardViewModel: ObservableObject {
             showToast("Ошибка обновления: \(error.localizedDescription)", isError: true)
             isUpdatingApp = false
         }
+    }
+
+    // MARK: - GID 888 LAN Allowlist (Delegated)
+    public func loadLanAllowStatus() async {
+        await lanAllowController.loadStatus()
+    }
+
+    public func setLanAllowEnabled(_ enabled: Bool) async {
+        await lanAllowController.setEnabled(enabled)
+    }
+
+    public func addLanAllowHost(ip: String, label: String) async {
+        await lanAllowController.addHost(ip: ip, label: label)
+    }
+
+    public func removeLanAllowHost(ip: String) async {
+        await lanAllowController.removeHost(ip: ip)
+    }
+
+    public func addDefaultGatewayToLanAllow() async {
+        await lanAllowController.addDefaultGateway()
+    }
+
+    public func discoverLanDevices() async {
+        await lanAllowController.discoverDevices()
+    }
+
+    public func clearDiscoveredLanDevices() {
+        lanAllowController.clearDiscoveredDevices()
     }
 
     // MARK: - Rules Management (Delegated)

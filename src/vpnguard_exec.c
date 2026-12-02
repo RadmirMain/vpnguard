@@ -31,6 +31,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <ctype.h>
 
 #define DEFAULT_VPNGUARD_GID 888
@@ -40,6 +41,8 @@
 #define DEFAULT_TIMEZONE     "America/New_York"
 #define DEFAULT_LOCALE       "en_US.UTF-8"
 #define STRICT_NO_PROXY      "127.0.0.1,localhost,::1"
+#define LAN_ALLOW_TXT_FILE   "/usr/local/etc/vpnguard/gid888_lan_allow.txt"
+#define LAN_ALLOW_MAX_BYTES  4096
 #define BROWSER_WRAPPER      "/usr/local/bin/vpnguard-browser"
 #define TZ_CONFIG_FILE       "/usr/local/etc/vpnguard/timezone"
 #define JSON_CONFIG_FILE     "/usr/local/etc/vpnguard/config.json"
@@ -254,6 +257,115 @@ static void resolve_timezone(char *tz_out, size_t max_len) {
     tz_out[max_len - 1] = '\0';
 }
 
+static int is_rfc1918_host_order(uint32_t ip_host_order) {
+    return ((ip_host_order & 0xFF000000U) == 0x0A000000U) || /* 10.0.0.0/8 */
+           ((ip_host_order & 0xFFF00000U) == 0xAC100000U) || /* 172.16.0.0/12 */
+           ((ip_host_order & 0xFFFF0000U) == 0xC0A80000U);   /* 192.168.0.0/16 */
+}
+
+/*
+ * Parse validated RFC1918 IPv4 addresses from buf (up to len bytes) and append
+ * them to STRICT_NO_PROXY in out_buf. Overlong lines (>= 64 bytes) or invalid
+ * / non-RFC1918 entries are skipped; lines without trailing '\n' are supported.
+ */
+static void append_rfc1918_from_buffer(const char *buf, size_t len, char *out_buf, size_t out_size) {
+    size_t used = strlen(out_buf);
+    size_t pos = 0;
+
+    while (pos < len) {
+        size_t line_start = pos;
+        while (pos < len && buf[pos] != '\n') {
+            pos++;
+        }
+        size_t line_len = pos - line_start;
+        if (pos < len && buf[pos] == '\n') {
+            pos++;
+        }
+
+        /* Trim trailing \r and whitespace, skip overlong lines */
+        while (line_len > 0 && (buf[line_start + line_len - 1] == '\r' ||
+               buf[line_start + line_len - 1] == ' ' || buf[line_start + line_len - 1] == '\t')) {
+            line_len--;
+        }
+        while (line_len > 0 && (buf[line_start] == ' ' || buf[line_start] == '\t')) {
+            line_start++;
+            line_len--;
+        }
+        if (line_len == 0 || line_len >= 64) {
+            continue;
+        }
+
+        char ip_str[64];
+        memcpy(ip_str, buf + line_start, line_len);
+        ip_str[line_len] = '\0';
+
+        struct in_addr addr;
+        if (inet_pton(AF_INET, ip_str, &addr) != 1) {
+            continue;
+        }
+        uint32_t ip_host = ntohl(addr.s_addr);
+        if (!is_rfc1918_host_order(ip_host)) {
+            continue;
+        }
+
+        /* Normalize canonical string and append if space permits */
+        char canon[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &addr, canon, sizeof(canon))) {
+            continue;
+        }
+        size_t clen = strlen(canon);
+        if (used + 1 + clen + 1 > out_size) {
+            break;
+        }
+        out_buf[used++] = ',';
+        memcpy(out_buf + used, canon, clen);
+        used += clen;
+        out_buf[used] = '\0';
+    }
+}
+
+/*
+ * Build NO_PROXY string from STRICT_NO_PROXY + validated LAN allowlist file.
+ * Enforces O_NOFOLLOW, regular file, root ownership, non-writable by group/other, and <= 4096 bytes.
+ */
+static void build_no_proxy_value(const char *path, char *out_buf, size_t out_size, int require_root_owner) {
+    snprintf(out_buf, out_size, "%s", STRICT_NO_PROXY);
+    if (!path) {
+        return;
+    }
+
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        return;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 ||
+        !S_ISREG(st.st_mode) ||
+        (require_root_owner && st.st_uid != 0) ||
+        (st.st_mode & 0022) != 0 ||
+        st.st_size <= 0 ||
+        st.st_size > LAN_ALLOW_MAX_BYTES) {
+        close(fd);
+        return;
+    }
+
+    char raw[LAN_ALLOW_MAX_BYTES + 1];
+    size_t total = 0;
+    while (total < (size_t)st.st_size && total < LAN_ALLOW_MAX_BYTES) {
+        ssize_t n = read(fd, raw + total, LAN_ALLOW_MAX_BYTES - total);
+        if (n <= 0) {
+            break;
+        }
+        total += (size_t)n;
+    }
+    close(fd);
+    raw[total] = '\0';
+
+    append_rfc1918_from_buffer(raw, total, out_buf, out_size);
+}
+
+#ifndef VPNGUARD_EXEC_TEST
 int main(int argc, char *argv[]) {
     if (argc < 2) {
         print_usage(argv[0]);
@@ -381,8 +493,10 @@ int main(int argc, char *argv[]) {
         unsetenv("all_proxy");
     }
 
-    setenv("NO_PROXY", STRICT_NO_PROXY, 1);
-    setenv("no_proxy", STRICT_NO_PROXY, 1);
+    char no_proxy_val[2048];
+    build_no_proxy_value(LAN_ALLOW_TXT_FILE, no_proxy_val, sizeof(no_proxy_val), 1);
+    setenv("NO_PROXY", no_proxy_val, 1);
+    setenv("no_proxy", no_proxy_val, 1);
 
     /* 7. Telemetry & Background Request Suppression */
     setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1", 1);
@@ -416,3 +530,4 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "vpnguard-exec: [!] Failed to execute '%s': %s\n", argv[1], strerror(err));
     _exit((err == ENOENT) ? 127 : 126);
 }
+#endif /* VPNGUARD_EXEC_TEST */

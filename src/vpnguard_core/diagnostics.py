@@ -871,8 +871,72 @@ def _audit_check_15_conflicts() -> Tuple[str, str, str]:
     )
 
 
+def _audit_check_16_gid888_lan_barrier(
+    helper_path: str,
+    helper_runner: List[str],
+    pf_info: Dict[str, Any],
+) -> Tuple[str, str, str]:
+    if not (os.path.exists(helper_path) and pf_info.get("anchor_loaded")):
+        return ("16. GID 888 LAN Allowlist & DNS Barrier", "unknown", "SKIPPED (Helper or PF unavailable)")
+
+    cfg = read_lan_allow_config()
+    active_pf_ips = get_pf_gid888_lan_table_ips()
+
+    if not cfg["enabled"] or not cfg["hosts"]:
+        txt_nonempty = os.path.exists(LAN_ALLOW_TXT_PATH) and os.path.getsize(LAN_ALLOW_TXT_PATH) > 0
+        if active_pf_ips or txt_nonempty:
+            return (
+                "16. GID 888 LAN Allowlist & DNS Barrier",
+                "fail",
+                f"Zero-LAN mismatch: activePfIps={active_pf_ips}, txtNonEmpty={txt_nonempty}",
+            )
+        probe_ip = get_default_gateway_ip() or "192.168.1.1"
+        test_tcp = (
+            "import socket, sys\n"
+            "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+            "s.settimeout(1.0)\n"
+            f"try:\n    s.connect(({probe_ip!r}, 80))\n    sys.exit(0)\nexcept Exception:\n    sys.exit(1)\n"
+        )
+        res = subprocess.run(helper_runner + [sys.executable, "-c", test_tcp], capture_output=True, timeout=15)
+        blocked = (res.returncode != 0)
+        return (
+            "16. GID 888 LAN Allowlist & DNS Barrier",
+            "pass" if blocked else "fail",
+            f"Zero-LAN enforced (PF table empty; TCP {probe_ip}:80 blocked)"
+            if blocked else f"FAILED! TCP {probe_ip}:80 escaped Zero-LAN!",
+        )
+
+    target_ip = cfg["hosts"][0]["ip"]
+    test_dns_block = (
+        "import socket, sys\n"
+        "s_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "s_udp.settimeout(1.0)\n"
+        "try:\n"
+        f"    s_udp.sendto(b'\\x00\\x01\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x06google\\x03com\\x00\\x00\\x01\\x00\\x01', ({target_ip!r}, 53))\n"
+        "    s_udp.recv(512)\n"
+        "    sys.exit(0)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "s_dot = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+        "s_dot.settimeout(1.0)\n"
+        "try:\n"
+        f"    s_dot.connect(({target_ip!r}, 853))\n"
+        "    sys.exit(0)\n"
+        "except Exception:\n"
+        "    sys.exit(1)\n"
+    )
+    res_dns = subprocess.run(helper_runner + [sys.executable, "-c", test_dns_block], capture_output=True, timeout=15)
+    dns_blocked = (res_dns.returncode != 0)
+    return (
+        "16. GID 888 LAN Allowlist & DNS Barrier",
+        "pass" if dns_blocked else "fail",
+        f"LAN allowlist active ({len(cfg['hosts'])} host(s)); DNS :53/:853 to {target_ip} blocked"
+        if dns_blocked else f"FAILED! DNS :53/:853 to {target_ip} not blocked!",
+    )
+
+
 def cmd_test(args: argparse.Namespace) -> int:
-    """Run comprehensive active leak penetration test suite (15 checks)."""
+    """Run comprehensive active leak penetration test suite (16 checks)."""
     is_json = getattr(args, "json", False)
     if not is_json:
         print(f"\n{C_BOLD}{C_CYAN}=== 🧪 VPNGuard 3.0 Rigorous Penetration Leak Audit (15 Checks) ==={C_RESET}\n")
@@ -914,6 +978,7 @@ def cmd_test(args: argparse.Namespace) -> int:
         _audit_check_13_netwatch_daemon(),
         _audit_check_14_session_gid888(),
         _audit_check_15_conflicts(),
+        _audit_check_16_gid888_lan_barrier(helper_path, helper_runner, pf_info),
     ]
 
     all_passed = all(r[1] == "pass" for r in results)
@@ -966,4 +1031,4 @@ def cmd_test(args: argparse.Namespace) -> int:
         return 1
 
 
-__all__ = ['_audit_check_01_pf_kernel', '_audit_check_02_xray_daemon', '_audit_check_03_happ_decoupling', '_audit_check_04_proxy_ports', '_audit_check_05_remote_dns', '_audit_check_06_direct_ipv4', '_audit_check_07_direct_ipv6', '_audit_check_08_direct_udp_dns', '_audit_check_09_anti_lpe', '_audit_check_10_env_sandbox', '_audit_check_11_dual_mirror_egress', '_audit_check_12_transparent_tun', '_audit_check_13_netwatch_daemon', '_audit_check_14_session_gid888', '_audit_check_15_conflicts', '_collect_sensitive_literals', '_run_diag_cmd', '_tail_file_lines', 'cmd_logs', 'cmd_status', 'cmd_test', 'redact_sensitive_text']
+__all__ = ['_audit_check_01_pf_kernel', '_audit_check_02_xray_daemon', '_audit_check_03_happ_decoupling', '_audit_check_04_proxy_ports', '_audit_check_05_remote_dns', '_audit_check_06_direct_ipv4', '_audit_check_07_direct_ipv6', '_audit_check_08_direct_udp_dns', '_audit_check_09_anti_lpe', '_audit_check_10_env_sandbox', '_audit_check_11_dual_mirror_egress', '_audit_check_12_transparent_tun', '_audit_check_13_netwatch_daemon', '_audit_check_14_session_gid888', '_audit_check_15_conflicts', '_audit_check_16_gid888_lan_barrier', '_collect_sensitive_literals', '_run_diag_cmd', '_tail_file_lines', 'cmd_logs', 'cmd_status', 'cmd_test', 'redact_sensitive_text']

@@ -265,7 +265,7 @@ class TestLogsAndRouting(unittest.TestCase):
                 rc = vpnguard.cmd_test(argparse.Namespace(json=True))
         self.assertEqual(rc, 1)
         report = json.loads(buf.getvalue())
-        self.assertEqual(report["total"], 15)
+        self.assertEqual(report["total"], 16)
         self.assertGreater(report["unknownCount"], 0)
         self.assertGreater(report["degradedCount"], 0)
         self.assertGreater(report["failedCount"], 0)

@@ -832,4 +832,734 @@ def _kill_non_tunnel_pf_states() -> None:
                 pass
 
 
-__all__ = ['_extract_non_tunnel_interface_ips', '_extract_xray_endpoint', '_get_active_en_interfaces', '_get_daemon_pid', '_get_service_dns', '_kill_non_tunnel_pf_states', '_list_hardware_network_services', '_parse_pf_blocked_packets', '_run_pfctl', '_set_service_dns', 'apply_pf_egress', 'check_port_listening', 'detect_conflicting_vpn_tunnels', 'detect_foreign_dns_resolvers', 'detect_foreign_system_proxies', 'flush_dns_cache', 'format_pf_egress_rule', 'get_active_relay_endpoint', 'get_active_relay_ip', 'get_netwatch_process_status', 'get_pf_blocked_packets', 'get_pf_status', 'get_singbox_process_status', 'get_utun_status', 'get_xray_process_status', 'query_http_proxy_ip', 'query_physical_ip', 'query_socks5_ip', 'restore_system_dns', 'sync_active_server_metadata', 'sync_system_dns', 'write_pf_egress_file']
+_RFC1918_NETWORKS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+
+
+def validate_rfc1918_host_ip(raw_ip: Any) -> str:
+    """Validate that raw_ip is a single RFC1918 IPv4 address (no CIDR, loopback, link-local, or domains)."""
+    if not isinstance(raw_ip, str):
+        raise ValueError("Host IP must be a string")
+    text = raw_ip.strip()
+    if not text or "/" in text or any(ch.isspace() for ch in text):
+        raise ValueError(f"Invalid IPv4 host address (CIDR/whitespace forbidden): {raw_ip!r}")
+    try:
+        addr = ipaddress.IPv4Address(text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid IPv4 address: {text!r}") from exc
+    if not any(addr in net for net in _RFC1918_NETWORKS):
+        raise ValueError(f"IP address {text} is outside RFC1918 private ranges (10/8, 172.16/12, 192.168/16)")
+    return str(addr)
+
+
+def validate_lan_allow_payload(payload: Any) -> Dict[str, Any]:
+    """Strictly validate lan_allow JSON schema ({enabled: bool, hosts: [{ip, label?}]})."""
+    if not isinstance(payload, dict):
+        raise ValueError("LAN allowlist payload must be a JSON object")
+    if "enabled" not in payload or type(payload["enabled"]) is not bool:
+        raise ValueError("'enabled' must be a strict boolean (true/false)")
+    if "hosts" not in payload or not isinstance(payload["hosts"], list):
+        raise ValueError("'hosts' must be a JSON array")
+    if len(payload["hosts"]) > LAN_ALLOW_MAX_HOSTS:
+        raise ValueError(f"Too many LAN hosts (max {LAN_ALLOW_MAX_HOSTS})")
+
+    normalized_hosts: List[Dict[str, str]] = []
+    seen_ips: set = set()
+    for idx, item in enumerate(payload["hosts"]):
+        if not isinstance(item, dict):
+            raise ValueError(f"hosts[{idx}] must be an object")
+        ip_str = validate_rfc1918_host_ip(item.get("ip"))
+        if ip_str in seen_ips:
+            raise ValueError(f"Duplicate LAN host IP: {ip_str}")
+        seen_ips.add(ip_str)
+
+        raw_label = item.get("label", "")
+        if raw_label is None:
+            raw_label = ""
+        if not isinstance(raw_label, str):
+            raise ValueError(f"hosts[{idx}].label must be a string")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_label):
+            raise ValueError(f"hosts[{idx}].label must not contain control characters or newlines")
+        label = raw_label.strip()
+        if len(label) > 64:
+            raise ValueError(f"hosts[{idx}].label exceeds 64 characters")
+        normalized_hosts.append({"ip": ip_str, "label": label})
+
+    return {"enabled": payload["enabled"], "hosts": normalized_hosts}
+
+
+def read_lan_allow_config(json_path: str = LAN_ALLOW_JSON_PATH) -> Dict[str, Any]:
+    """Read and validate lan_allow.json; fail-closed to disabled empty list on missing/corrupt file."""
+    if not os.path.exists(json_path):
+        return {"enabled": False, "hosts": []}
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        return validate_lan_allow_payload(raw)
+    except Exception:
+        return {"enabled": False, "hosts": []}
+
+
+def write_lan_allow_files(
+    config: Dict[str, Any],
+    json_path: str = LAN_ALLOW_JSON_PATH,
+    txt_path: str = LAN_ALLOW_TXT_PATH,
+) -> None:
+    """Atomically persist lan_allow.json and runtime gid888_lan_allow.txt (0644 root:wheel)."""
+    validated = validate_lan_allow_payload(config)
+    json_text = json.dumps(validated, indent=2, ensure_ascii=False) + "\n"
+    if validated["enabled"] and validated["hosts"]:
+        txt_text = "\n".join(h["ip"] for h in validated["hosts"]) + "\n"
+    else:
+        txt_text = ""
+    atomic_write_text(json_path, json_text, mode=0o644)
+    atomic_write_text(txt_path, txt_text, mode=0o644)
+
+
+def get_default_gateway_ip() -> Optional[str]:
+    """Detect router/gateway IPv4 on the physical egress interface (never utun99)."""
+    iface = _get_physical_default_interface()
+    if not iface:
+        return None
+    try:
+        res = subprocess.run(
+            ["ipconfig", "getoption", iface, "router"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if res.returncode == 0:
+            cand = res.stdout.strip()
+            if cand:
+                try:
+                    addr = ipaddress.IPv4Address(cand)
+                    return str(addr)
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    try:
+        res = subprocess.run(["netstat", "-rn", "-f", "inet"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 4 and parts[0] == "default" and parts[3].strip() == iface:
+                    cand = parts[1].strip()
+                    try:
+                        addr = ipaddress.IPv4Address(cand)
+                        return str(addr)
+                    except ValueError:
+                        continue
+    except Exception:
+        pass
+    return None
+
+
+def get_pf_gid888_lan_table_ips(timeout: float = 5.0) -> List[str]:
+    """Read current IPv4 addresses loaded in PF table <gid888_lan_allow> under anchor 'vpnguard'."""
+    try:
+        res = subprocess.run(
+            ["pfctl", "-a", "vpnguard", "-t", "gid888_lan_allow", "-T", "show"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if res.returncode != 0:
+            return []
+        ips: List[str] = []
+        for line in res.stdout.splitlines():
+            cand = line.strip()
+            if not cand:
+                continue
+            try:
+                addr = ipaddress.IPv4Address(cand)
+                s = str(addr)
+                if s not in ips:
+                    ips.append(s)
+            except ValueError:
+                continue
+        return ips
+    except Exception:
+        return []
+
+
+def sync_pf_gid888_lan_table(
+    txt_path: str = LAN_ALLOW_TXT_PATH,
+    kill_removed: bool = True,
+    timeout: float = 10.0,
+) -> Tuple[bool, str]:
+    """Synchronize PF table <gid888_lan_allow> with txt_path and kill states for removed IPs."""
+    prev_ips = get_pf_gid888_lan_table_ips(timeout=timeout)
+    target_ips: List[str] = []
+    if os.path.exists(txt_path):
+        try:
+            with open(txt_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    cand = line.strip()
+                    if cand:
+                        target_ips.append(cand)
+        except Exception as exc:
+            return False, f"Failed reading {txt_path}: {exc}"
+
+    if target_ips:
+        cmd = ["pfctl", "-a", "vpnguard", "-t", "gid888_lan_allow", "-T", "replace", "-f", txt_path]
+    else:
+        cmd = ["pfctl", "-a", "vpnguard", "-t", "gid888_lan_allow", "-T", "flush"]
+
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:
+        return False, f"pfctl execution failed: {exc}"
+
+    if res.returncode != 0:
+        err = res.stderr.strip() or res.stdout.strip() or f"pfctl exited with {res.returncode}"
+        return False, err
+
+    if kill_removed:
+        target_set = set(target_ips)
+        for old_ip in prev_ips:
+            if old_ip not in target_set:
+                try:
+                    subprocess.run(
+                        ["pfctl", "-k", "0.0.0.0/0", "-k", old_ip],
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                    )
+                except Exception:
+                    pass
+
+    return True, "ok"
+
+
+_OUI_VENDORS: Dict[str, str] = {
+    # Routers & Network
+    "50:ff:20": "Keenetic", "28:28:5d": "Keenetic", "e4:18:6b": "Keenetic", "10:7b:44": "Keenetic",
+    "94:83:c4": "GL.iNet",
+    "50:c7:bf": "TP-Link", "b0:be:76": "TP-Link", "18:d6:c7": "TP-Link", "98:da:c4": "TP-Link",
+    "c0:06:c3": "TP-Link", "d8:07:b6": "TP-Link", "ec:08:6b": "TP-Link", "f4:f2:6d": "TP-Link",
+    "04:92:26": "Asus", "0c:9d:92": "Asus", "1c:87:2c": "Asus", "2c:fd:a1": "Asus",
+    "38:d5:47": "Asus", "50:46:5d": "Asus", "ac:9e:17": "Asus", "f8:32:e4": "Asus",
+    "48:8f:5a": "MikroTik", "64:d1:54": "MikroTik", "74:4d:28": "MikroTik", "b8:69:f4": "MikroTik",
+    "c4:ad:34": "MikroTik", "cc:2d:e0": "MikroTik", "d4:ca:6d": "MikroTik", "dc:2c:6e": "MikroTik",
+    "e4:8d:8c": "MikroTik",
+    "04:18:d6": "Ubiquiti", "18:e8:29": "Ubiquiti", "24:5a:4c": "Ubiquiti", "44:d9:e7": "Ubiquiti",
+    "68:72:51": "Ubiquiti", "74:83:c2": "Ubiquiti", "78:8a:20": "Ubiquiti", "80:2a:a8": "Ubiquiti",
+    "b4:fb:e4": "Ubiquiti", "f0:9f:c2": "Ubiquiti",
+    # Apple
+    "00:03:93": "Apple", "00:1b:63": "Apple", "00:25:00": "Apple", "28:cf:e9": "Apple",
+    "3c:15:c2": "Apple", "40:6c:8f": "Apple", "60:f8:1d": "Apple", "70:56:81": "Apple",
+    "88:66:5a": "Apple", "a4:83:e7": "Apple", "ac:bc:32": "Apple", "bc:52:b7": "Apple",
+    "d0:81:7a": "Apple", "f0:18:98": "Apple", "f4:5c:89": "Apple",
+    # Xiaomi
+    "04:cf:8c": "Xiaomi", "14:f6:5a": "Xiaomi", "28:6c:07": "Xiaomi", "34:ce:00": "Xiaomi",
+    "50:64:2b": "Xiaomi", "64:09:80": "Xiaomi", "74:23:44": "Xiaomi", "78:11:dc": "Xiaomi",
+    "8c:be:be": "Xiaomi", "9c:99:a0": "Xiaomi", "f0:b4:29": "Xiaomi", "f8:a4:5f": "Xiaomi",
+    # Espressif (ESP32 / ESP8266)
+    "18:fe:34": "Espressif", "24:0a:c4": "Espressif", "24:6f:28": "Espressif", "30:ae:a4": "Espressif",
+    "3c:71:bf": "Espressif", "40:f5:20": "Espressif", "48:3f:da": "Espressif", "5c:cf:7f": "Espressif",
+    "60:01:94": "Espressif", "7c:9e:bd": "Espressif", "84:0d:8e": "Espressif", "84:cc:a8": "Espressif",
+    "94:b9:7e": "Espressif", "a4:cf:12": "Espressif", "ac:67:b2": "Espressif", "b4:e6:2d": "Espressif",
+    "bc:dd:c2": "Espressif", "c4:4f:33": "Espressif", "cc:50:e3": "Espressif", "dc:4f:22": "Espressif",
+    "ec:fa:bc": "Espressif", "f4:cf:a2": "Espressif",
+    # Raspberry Pi
+    "28:cd:c1": "Raspberry Pi", "b8:27:eb": "Raspberry Pi", "d8:3a:dd": "Raspberry Pi",
+    "dc:a6:32": "Raspberry Pi", "e4:5f:01": "Raspberry Pi",
+    # TV Boxes / SoCs (Amlogic / Rockchip)
+    "00:1e:c0": "Amlogic", "0c:c6:55": "Amlogic", "10:d0:7a": "Amlogic", "20:59:a0": "Rockchip",
+    "30:4a:26": "Rockchip", "90:0e:b3": "Amlogic", "c8:ff:28": "Amlogic",
+    # Samsung / LG / Sony / Synology
+    "00:16:32": "Samsung", "00:26:5d": "Samsung", "18:3a:2d": "Samsung", "38:01:95": "Samsung",
+    "50:01:bb": "Samsung", "60:57:c8": "Samsung", "84:25:db": "Samsung", "94:35:0a": "Samsung",
+    "bc:14:85": "Samsung", "cc:07:ab": "Samsung", "e4:7c:f9": "Samsung",
+    "00:1c:62": "LG", "00:e0:91": "LG", "10:68:3f": "LG", "34:4d:f7": "LG",
+    "64:99:5d": "LG", "a8:23:fe": "LG", "c4:36:6c": "LG",
+    "00:13:a9": "Sony", "00:1a:80": "Sony", "04:5d:4b": "Sony", "30:17:c8": "Sony",
+    "54:42:49": "Sony", "70:9e:29": "Sony", "ac:9b:0a": "Sony", "f8:46:1c": "Sony",
+    "00:11:32": "Synology", "90:09:d0": "Synology",
+}
+
+_DISCOVERY_MDNS_SERVICES = (
+    "_services._dns-sd._udp.local",
+    "_googlecast._tcp.local",
+    "_airplay._tcp.local",
+    "_companion-link._tcp.local",
+    "_http._tcp.local",
+    "_ssh._tcp.local",
+    "_smb._tcp.local",
+    "_ipp._tcp.local",
+    "_adb._tcp.local",
+    "_workstation._tcp.local",
+)
+
+_DISCOVERY_TCP_PORTS: Tuple[Tuple[int, str], ...] = (
+    (5555, "ADB"),
+    (8008, "Cast"),
+    (8009, "Cast"),
+    (22, "SSH"),
+    (80, "Web"),
+    (443, "Web"),
+)
+
+_ARP_LINE_RE = re.compile(
+    r"^\S+\s+\((\d{1,3}(?:\.\d{1,3}){3})\)\s+at\s+([0-9a-fA-F:]+|\(incomplete\))\b"
+)
+
+
+def normalize_mac_address(raw_mac: str) -> Optional[str]:
+    """Normalize macOS arp MAC output (e.g. '6:42:5:1:9e:f6') to zero-padded lowercase aa:bb:cc:dd:ee:ff."""
+    text = (raw_mac or "").strip().lower()
+    if not text or text == "(incomplete)":
+        return None
+    parts = text.split(":")
+    if len(parts) != 6:
+        return None
+    norm_parts: List[str] = []
+    for part in parts:
+        if not part or len(part) > 2:
+            return None
+        try:
+            val = int(part, 16)
+        except ValueError:
+            return None
+        norm_parts.append(f"{val:02x}")
+    mac = ":".join(norm_parts)
+    if mac in ("ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00"):
+        return None
+    return mac
+
+
+def lookup_mac_vendor(mac: Optional[str]) -> Optional[str]:
+    """Resolve vendor from normalized MAC OUI prefix, flagging randomized (locally administered) MACs."""
+    if not mac:
+        return None
+    try:
+        first_byte = int(mac[:2], 16)
+    except ValueError:
+        return None
+    if first_byte & 0x02:
+        return "Private MAC"
+    return _OUI_VENDORS.get(mac[:8])
+
+
+def parse_arp_table_output(arp_output: str, local_ip: Optional[str] = None) -> Dict[str, str]:
+    """Parse `arp -a -n -i <iface>` output into {rfc1918_ip: normalized_mac}, filtering invalid/incomplete entries."""
+    result: Dict[str, str] = {}
+    for line in (arp_output or "").splitlines():
+        m = _ARP_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        ip_str, mac_raw = m.group(1), m.group(2)
+        if local_ip and ip_str == local_ip:
+            continue
+        try:
+            ip_valid = validate_rfc1918_host_ip(ip_str)
+        except ValueError:
+            continue
+        mac_norm = normalize_mac_address(mac_raw)
+        if not mac_norm:
+            continue
+        result[ip_valid] = mac_norm
+    return result
+
+
+def compute_capped_ipv4_scan_subnet(local_ip: str, netmask: str) -> Tuple[ipaddress.IPv4Network, List[str]]:
+    """Compute local IPv4 network clamped to at most /24 around local_ip, returning (network, target_hosts)."""
+    iface_net = ipaddress.IPv4Network(f"{local_ip}/{netmask}", strict=False)
+    if iface_net.prefixlen < 24:
+        scan_net = ipaddress.IPv4Network(f"{local_ip}/24", strict=False)
+    else:
+        scan_net = iface_net
+    hosts: List[str] = []
+    for addr in scan_net.hosts():
+        ip_str = str(addr)
+        if ip_str == local_ip:
+            continue
+        try:
+            hosts.append(validate_rfc1918_host_ip(ip_str))
+        except ValueError:
+            continue
+    return scan_net, hosts
+
+
+def _get_interface_ipv4_and_mask(iface: str) -> Tuple[Optional[str], Optional[str]]:
+    """Read IPv4 address and subnet mask for a physical interface without touching external network."""
+    local_ip: Optional[str] = None
+    netmask: Optional[str] = None
+    try:
+        res_ip = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True, timeout=2)
+        if res_ip.returncode == 0:
+            cand = res_ip.stdout.strip()
+            local_ip = validate_rfc1918_host_ip(cand)
+    except Exception:
+        local_ip = None
+
+    if local_ip:
+        try:
+            res_mask = subprocess.run(
+                ["ipconfig", "getoption", iface, "subnet_mask"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if res_mask.returncode == 0 and res_mask.stdout.strip():
+                netmask = str(ipaddress.IPv4Address(res_mask.stdout.strip()))
+        except Exception:
+            netmask = None
+
+    if not local_ip or not netmask:
+        try:
+            res_ifc = subprocess.run(["ifconfig", iface], capture_output=True, text=True, timeout=2)
+            if res_ifc.returncode == 0:
+                m = re.search(
+                    r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})\s+netmask\s+0x([0-9a-fA-F]{8})\b",
+                    res_ifc.stdout,
+                )
+                if m:
+                    local_ip = validate_rfc1918_host_ip(m.group(1))
+                    netmask = str(ipaddress.IPv4Address(int(m.group(2), 16)))
+        except Exception:
+            pass
+
+    return local_ip, netmask
+
+
+def _build_mdns_qu_query(qnames: Tuple[str, ...], qtype: int = 12) -> bytes:
+    """Build a standard mDNS query packet with QU bit (0x8000) set in QCLASS for unicast replies."""
+    header = struct.pack("!HHHHHH", 0, 0x0000, len(qnames), 0, 0, 0)
+    questions: List[bytes] = []
+    for name in qnames:
+        labels = [p.encode("utf-8") for p in name.strip(".").split(".") if p]
+        qname_bytes = b"".join(bytes([len(lbl)]) + lbl for lbl in labels) + b"\x00"
+        questions.append(qname_bytes + struct.pack("!HH", qtype, 0x8001))  # QCLASS = IN | QU
+    return header + b"".join(questions)
+
+
+def _read_dns_name(packet: bytes, offset: int) -> Tuple[str, int]:
+    """Decode a DNS NAME (handling RFC 1035 compression pointers) and return (name, next_offset)."""
+    labels: List[str] = []
+    cur = offset
+    next_offset: Optional[int] = None
+    hops = 0
+    n = len(packet)
+    while cur < n and hops < 32:
+        length = packet[cur]
+        if length == 0:
+            if next_offset is None:
+                next_offset = cur + 1
+            return ".".join(labels), next_offset
+        if (length & 0xC0) == 0xC0:
+            if cur + 1 >= n:
+                raise ValueError("Truncated DNS pointer")
+            if next_offset is None:
+                next_offset = cur + 2
+            cur = ((length & 0x3F) << 8) | packet[cur + 1]
+            hops += 1
+            continue
+        cur += 1
+        if cur + length > n:
+            raise ValueError("Truncated DNS label")
+        labels.append(packet[cur:cur + length].decode("utf-8", errors="replace"))
+        cur += length
+        hops += 1
+    raise ValueError("Malformed DNS name")
+
+
+def parse_mdns_response_names(packet: bytes, source_ip: Optional[str] = None) -> Dict[str, str]:
+    """Extract {ipv4: clean_local_hostname} from an mDNS response packet (Answer + Additional RRs)."""
+    if len(packet) < 12:
+        return {}
+    _, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", packet[:12])
+    if (flags & 0x8000) == 0:
+        return {}
+    offset = 12
+    try:
+        for _ in range(qdcount):
+            offset = _skip_dns_name(packet, offset) + 4
+            if offset > len(packet):
+                return {}
+        total_rrs = ancount + nscount + arcount
+        names_by_ip: Dict[str, str] = {}
+        srv_targets: List[str] = []
+        for _ in range(total_rrs):
+            rr_name, offset = _read_dns_name(packet, offset)
+            if offset + 10 > len(packet):
+                break
+            rtype, _, _, rdlength = struct.unpack("!HHIH", packet[offset:offset + 10])
+            offset += 10
+            if offset + rdlength > len(packet):
+                break
+            rdata_start = offset
+            offset += rdlength
+            if rtype == 1 and rdlength == 4:
+                ip_str = socket.inet_ntoa(packet[rdata_start:rdata_start + 4])
+                clean = rr_name.rstrip(".")
+                if clean.lower().endswith(".local"):
+                    clean = clean[:-6]
+                if clean and ip_str not in names_by_ip:
+                    try:
+                        valid_ip = validate_rfc1918_host_ip(ip_str)
+                        names_by_ip[valid_ip] = clean
+                    except ValueError:
+                        pass
+            elif rtype == 33 and rdlength >= 6:
+                try:
+                    target, _ = _read_dns_name(packet, rdata_start + 6)
+                    clean_target = target.rstrip(".")
+                    if clean_target.lower().endswith(".local"):
+                        clean_target = clean_target[:-6]
+                    if clean_target:
+                        srv_targets.append(clean_target)
+                except ValueError:
+                    pass
+        if source_ip and source_ip not in names_by_ip and srv_targets:
+            try:
+                valid_src = validate_rfc1918_host_ip(source_ip)
+                names_by_ip[valid_src] = srv_targets[0]
+            except ValueError:
+                pass
+        return names_by_ip
+    except Exception:
+        return {}
+
+
+def _discover_mdns_names(
+    if_index: Optional[int],
+    local_ip: str,
+    timeout: float = 0.85,
+) -> Dict[str, str]:
+    """Send direct UDP mDNS PTR queries with QU bit (0x8000) and collect unicast responses."""
+    names_by_ip: Dict[str, str] = {}
+    sock: Optional[socket.socket] = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setblocking(False)
+        if if_index:
+            sock.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF_DARWIN, struct.pack("I", if_index))
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        except OSError:
+            pass
+        sock.bind((local_ip, 0))
+        packet = _build_mdns_qu_query(_DISCOVERY_MDNS_SERVICES, qtype=12)
+        sock.sendto(packet, ("224.0.0.251", 5353))
+
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            readable, _, _ = select.select([sock], [], [], remaining)
+            if not readable:
+                break
+            while True:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+                src_ip = addr[0] if addr else None
+                for ip_str, host in parse_mdns_response_names(data, source_ip=src_ip).items():
+                    if ip_str != local_ip and ip_str not in names_by_ip:
+                        names_by_ip[ip_str] = host
+    except Exception:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return names_by_ip
+
+
+def _wake_subnet_via_udp(target_ips: List[str], if_index: Optional[int]) -> None:
+    """Send non-blocking UDP probes to trigger kernel ARP resolution across the /24 subnet."""
+    if not target_ips:
+        return
+    sock: Optional[socket.socket] = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setblocking(False)
+        if if_index:
+            sock.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF_DARWIN, struct.pack("I", if_index))
+        for ip in target_ips:
+            try:
+                sock.sendto(b"", (ip, 9))
+            except OSError:
+                continue
+    except Exception:
+        pass
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def _probe_tcp_services_for_hosts(
+    ips: List[str],
+    if_index: Optional[int],
+    timeout: float = 0.15,
+) -> Dict[str, List[str]]:
+    """Probe common local service ports on discovered live IPs in parallel."""
+    if not ips:
+        return {}
+    capped_ips = ips[:64]
+
+    def _check_one(target_ip: str, port: int, label: str) -> Tuple[str, Optional[str]]:
+        sock: Optional[socket.socket] = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(timeout)
+            if if_index:
+                sock.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF_DARWIN, struct.pack("I", if_index))
+            sock.connect((target_ip, port))
+            return target_ip, label
+        except OSError:
+            return target_ip, None
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    services_by_ip: Dict[str, List[str]] = {ip: [] for ip in capped_ips}
+    tasks = [(ip, port, label) for ip in capped_ips for port, label in _DISCOVERY_TCP_PORTS]
+    with ThreadPoolExecutor(max_workers=min(32, max(1, len(tasks)))) as pool:
+        for ip_str, label in pool.map(lambda item: _check_one(*item), tasks):
+            if label and label not in services_by_ip[ip_str]:
+                services_by_ip[ip_str].append(label)
+    return services_by_ip
+
+
+def build_suggested_device_label(
+    *,
+    is_gateway: bool,
+    hostname: Optional[str],
+    vendor: Optional[str],
+    services: List[str],
+) -> str:
+    """Build a concise human-readable label for a discovered LAN device."""
+    real_vendor = vendor if (vendor and vendor != "Private MAC") else None
+    if is_gateway:
+        return f"Роутер ({real_vendor})" if real_vendor else "Роутер"
+    if hostname:
+        if "ADB" in services and "tv" not in hostname.lower():
+            return f"{hostname} (ADB)"
+        return hostname
+    if "ADB" in services:
+        return f"Android TV ({real_vendor})" if real_vendor else "Android TV (ADB)"
+    if "Cast" in services:
+        return f"Smart TV ({real_vendor})" if real_vendor else "Smart TV (Cast)"
+    if real_vendor:
+        if "SSH" in services:
+            return f"{real_vendor} (SSH)"
+        return real_vendor
+    if services:
+        return ", ".join(services)
+    if vendor == "Private MAC":
+        return "Устройство (Private MAC)"
+    return ""
+
+
+def discover_lan_devices() -> Dict[str, Any]:
+    """Read-only discovery of local RFC1918 Wi-Fi/LAN devices on the physical egress interface."""
+    iface = _get_physical_default_interface() or "en0"
+    local_ip, netmask = _get_interface_ipv4_and_mask(iface)
+    gateway_ip = get_default_gateway_ip()
+    if gateway_ip:
+        try:
+            gateway_ip = validate_rfc1918_host_ip(gateway_ip)
+        except ValueError:
+            gateway_ip = None
+
+    if not local_ip or not netmask:
+        devices: List[Dict[str, Any]] = []
+        if gateway_ip:
+            devices.append({
+                "ip": gateway_ip,
+                "mac": None,
+                "hostname": None,
+                "vendor": None,
+                "services": [],
+                "suggested_label": "Роутер",
+                "is_gateway": True,
+            })
+        return {
+            "interface": iface,
+            "subnet": None,
+            "devices": devices,
+        }
+
+    scan_net, target_ips = compute_capped_ipv4_scan_subnet(local_ip, netmask)
+    try:
+        if_index = socket.if_nametoindex(iface)
+    except OSError:
+        if_index = None
+
+    # 1. Trigger ARP resolution via fast non-blocking UDP sweep + parallel mDNS QU discovery
+    _wake_subnet_via_udp(target_ips, if_index)
+    mdns_names = _discover_mdns_names(if_index, local_ip, timeout=0.85)
+
+    # 2. Read kernel ARP table for this interface
+    arp_map: Dict[str, str] = {}
+    try:
+        res_arp = subprocess.run(
+            ["arp", "-a", "-n", "-i", iface],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if res_arp.returncode == 0:
+            arp_map = parse_arp_table_output(res_arp.stdout, local_ip=local_ip)
+    except Exception:
+        arp_map = {}
+
+    # 3. Merge unique RFC1918 IPs (gateway + ARP + mDNS)
+    all_ips_set = set(arp_map.keys()) | set(mdns_names.keys())
+    if gateway_ip and gateway_ip != local_ip:
+        all_ips_set.add(gateway_ip)
+
+    ordered_ips = sorted(all_ips_set, key=lambda ip: (ip != gateway_ip, int(ipaddress.IPv4Address(ip))))
+
+    # 4. Fast parallel TCP service probe on live hosts
+    services_map = _probe_tcp_services_for_hosts(ordered_ips, if_index, timeout=0.15)
+
+    devices_out: List[Dict[str, Any]] = []
+    for ip_str in ordered_ips:
+        mac = arp_map.get(ip_str)
+        vendor = lookup_mac_vendor(mac)
+        hostname = mdns_names.get(ip_str)
+        services = services_map.get(ip_str, [])
+        is_gw = bool(gateway_ip and ip_str == gateway_ip)
+        devices_out.append({
+            "ip": ip_str,
+            "mac": mac,
+            "hostname": hostname,
+            "vendor": vendor,
+            "services": services,
+            "suggested_label": build_suggested_device_label(
+                is_gateway=is_gw,
+                hostname=hostname,
+                vendor=vendor,
+                services=services,
+            ),
+            "is_gateway": is_gw,
+        })
+
+    return {
+        "interface": iface,
+        "subnet": str(scan_net),
+        "devices": devices_out,
+    }
+
+
+__all__ = ['_extract_non_tunnel_interface_ips', '_extract_xray_endpoint', '_get_active_en_interfaces', '_get_daemon_pid', '_get_service_dns', '_kill_non_tunnel_pf_states', '_list_hardware_network_services', '_parse_pf_blocked_packets', '_run_pfctl', '_set_service_dns', 'apply_pf_egress', 'build_suggested_device_label', 'check_port_listening', 'compute_capped_ipv4_scan_subnet', 'detect_conflicting_vpn_tunnels', 'detect_foreign_dns_resolvers', 'detect_foreign_system_proxies', 'discover_lan_devices', 'flush_dns_cache', 'format_pf_egress_rule', 'get_active_relay_endpoint', 'get_active_relay_ip', 'get_default_gateway_ip', 'get_netwatch_process_status', 'get_pf_blocked_packets', 'get_pf_gid888_lan_table_ips', 'get_pf_status', 'get_singbox_process_status', 'get_utun_status', 'get_xray_process_status', 'lookup_mac_vendor', 'normalize_mac_address', 'parse_arp_table_output', 'parse_mdns_response_names', 'query_http_proxy_ip', 'query_physical_ip', 'query_socks5_ip', 'read_lan_allow_config', 'restore_system_dns', 'sync_active_server_metadata', 'sync_pf_gid888_lan_table', 'sync_system_dns', 'validate_lan_allow_payload', 'validate_rfc1918_host_ip', 'write_lan_allow_files', 'write_pf_egress_file']

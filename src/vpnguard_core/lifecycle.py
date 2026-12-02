@@ -812,4 +812,134 @@ def _cmd_rules_apply_locked(new_rules: Dict[str, Any]) -> int:
         return 1
 
 
-__all__ = ['_check_captive_portal_success', '_clear_pause_state', '_cmd_on_locked', '_cmd_rules_apply_locked', '_disable_protection_core', '_enter_captive_portal_mode', '_is_pause_watcher_alive', '_read_pause_token', '_read_pause_until', 'cmd_dns_sync', 'cmd_explain', 'cmd_off', 'cmd_on', 'cmd_pause', 'cmd_pause_watcher', 'cmd_resume_if_expired', 'cmd_rules_apply', 'cmd_rules_get']
+def cmd_lan_status(args: argparse.Namespace) -> int:
+    """Output current GID 888 LAN allowlist configuration, active PF table IPs, and default gateway."""
+    cfg = read_lan_allow_config()
+    pf_info = get_pf_status()
+    is_captive = _read_pause_until() is not None
+    active_pf_ips = (
+        get_pf_gid888_lan_table_ips()
+        if (pf_info.get("anchor_loaded") and not is_captive)
+        else []
+    )
+    payload = {
+        "enabled": cfg["enabled"],
+        "hosts": cfg["hosts"],
+        "activePfIps": active_pf_ips,
+        "default_gateway": get_default_gateway_ip(),
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    state_str = f"{C_GREEN}ENABLED{C_RESET}" if cfg["enabled"] else f"{C_DIM}DISABLED{C_RESET}"
+    print(f"GID 888 LAN Allowlist: {state_str}")
+    print(f"Default Gateway:       {payload['default_gateway'] or 'N/A'}")
+    print(f"Configured Hosts ({len(cfg['hosts'])}):")
+    for h in cfg["hosts"]:
+        lbl = f" — {h['label']}" if h.get("label") else ""
+        print(f"  - {h['ip']}{lbl}")
+    print(f"Active PF Table IPs:   {', '.join(active_pf_ips) if active_pf_ips else 'none'}")
+    return 0
+
+
+def cmd_lan_discover(args: argparse.Namespace) -> int:
+    """Read-only discovery of local Wi-Fi/LAN RFC1918 devices on the physical egress interface."""
+    payload = discover_lan_devices()
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Interface: {payload.get('interface') or 'N/A'} | Subnet: {payload.get('subnet') or 'N/A'}")
+    devices = payload.get("devices") or []
+    print(f"Discovered Devices ({len(devices)}):")
+    for d in devices:
+        lbl = d.get("suggested_label") or d.get("hostname") or d.get("vendor") or ""
+        svc = f" [{', '.join(d['services'])}]" if d.get("services") else ""
+        print(f"  - {d['ip']}" + (f" — {lbl}" if lbl else "") + svc)
+    return 0
+
+
+def cmd_lan_apply(args: argparse.Namespace) -> int:
+    """Validate and atomically apply GID 888 LAN allowlist from --stdin or file with PF rollback."""
+    use_stdin = getattr(args, "stdin", False)
+    input_path = getattr(args, "path", None)
+
+    try:
+        if use_stdin:
+            raw_text = read_stdin_bounded()
+            raw_payload = json.loads(raw_text)
+        else:
+            if not input_path or not os.path.exists(input_path):
+                raise FileNotFoundError(f"LAN allowlist file not found at {input_path}")
+            with open(input_path, "r", encoding="utf-8") as f:
+                raw_payload = json.load(f)
+        new_cfg = validate_lan_allow_payload(raw_payload)
+    except Exception as e:
+        print(json.dumps({"status": "error", "message": f"Invalid LAN allowlist input: {e}"}), file=sys.stderr)
+        return 1
+
+    try:
+        with acquire_state_lock():
+            return _cmd_lan_apply_locked(new_cfg)
+    except TimeoutError as e:
+        print(json.dumps({"status": "error", "message": str(e)}), file=sys.stderr)
+        return 1
+
+
+def _cmd_lan_apply_locked(new_cfg: Dict[str, Any]) -> int:
+    prev_json_bytes: Optional[bytes] = None
+    if os.path.exists(LAN_ALLOW_JSON_PATH):
+        try:
+            with open(LAN_ALLOW_JSON_PATH, "rb") as jf:
+                prev_json_bytes = jf.read()
+        except Exception:
+            pass
+    prev_txt_bytes: Optional[bytes] = None
+    if os.path.exists(LAN_ALLOW_TXT_PATH):
+        try:
+            with open(LAN_ALLOW_TXT_PATH, "rb") as tf:
+                prev_txt_bytes = tf.read()
+        except Exception:
+            pass
+
+    try:
+        write_lan_allow_files(new_cfg)
+    except Exception as e:
+        print(json.dumps({"status": "error", "message": f"Failed writing LAN allowlist files: {e}"}), file=sys.stderr)
+        return 1
+
+    pf_info = get_pf_status()
+    is_captive = _read_pause_until() is not None
+    if pf_info.get("anchor_loaded") and not is_captive:
+        ok, err_msg = sync_pf_gid888_lan_table(kill_removed=True)
+        if not ok:
+            # Rollback files and PF table on failure
+            try:
+                if prev_json_bytes is not None:
+                    atomic_write_text(LAN_ALLOW_JSON_PATH, prev_json_bytes.decode("utf-8"), mode=0o644)
+                elif os.path.exists(LAN_ALLOW_JSON_PATH):
+                    os.remove(LAN_ALLOW_JSON_PATH)
+                if prev_txt_bytes is not None:
+                    atomic_write_text(LAN_ALLOW_TXT_PATH, prev_txt_bytes.decode("utf-8"), mode=0o644)
+                elif os.path.exists(LAN_ALLOW_TXT_PATH):
+                    os.remove(LAN_ALLOW_TXT_PATH)
+                sync_pf_gid888_lan_table(kill_removed=False)
+            except Exception:
+                pass
+            print(json.dumps({"status": "error", "message": f"PF table update failed; rolled back: {err_msg}"}), file=sys.stderr)
+            return 1
+
+    active_pf_ips = (
+        get_pf_gid888_lan_table_ips()
+        if (pf_info.get("anchor_loaded") and not is_captive)
+        else []
+    )
+    print(json.dumps({
+        "status": "ok",
+        "enabled": new_cfg["enabled"],
+        "hosts": new_cfg["hosts"],
+        "activePfIps": active_pf_ips,
+    }, ensure_ascii=False))
+    return 0
+
+
+__all__ = ['_check_captive_portal_success', '_clear_pause_state', '_cmd_lan_apply_locked', '_cmd_on_locked', '_cmd_rules_apply_locked', '_disable_protection_core', '_enter_captive_portal_mode', '_is_pause_watcher_alive', '_read_pause_token', '_read_pause_until', 'cmd_dns_sync', 'cmd_explain', 'cmd_lan_apply', 'cmd_lan_discover', 'cmd_lan_status', 'cmd_off', 'cmd_on', 'cmd_pause', 'cmd_pause_watcher', 'cmd_resume_if_expired', 'cmd_rules_apply', 'cmd_rules_get']

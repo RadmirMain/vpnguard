@@ -326,7 +326,7 @@ public struct DashboardView: View {
                             .monospacedDigit()
                             .foregroundStyle(report.passed ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusWarning)
                     } else {
-                        Text("15-точечная проверка PF, GID 888/889/890, DNS, utun99 и просмотр логов")
+                        Text("16-точечная проверка PF, GID 888/889/890, DNS, utun99 и просмотр логов")
                             .font(VGTokens.Typography.body)
                             .foregroundStyle(VGTokens.Colors.textSecondary)
                     }

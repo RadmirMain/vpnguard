@@ -9,7 +9,7 @@ Usage:
     vpnguard off                         Disarm killswitch (Captive Portal mode)
     vpnguard pause <300|900>             Temporarily disable protection with auto-resume
     vpnguard resume-if-expired           Re-arm protection if pause timer expired
-    vpnguard test [--json]               Run 15-point active leak penetration audit
+    vpnguard test [--json]               Run 16-point active leak penetration audit
     vpnguard logs --json                 Output sanitized logs and PF/DNS/utun state
     vpnguard rules get                   Output current dynamic rules.json
     vpnguard rules apply [--stdin|path]  Validate and apply rules.json atomically
@@ -49,6 +49,9 @@ from vpnguard_core.constants import (  # noqa: E402,F401
     DESIRED_STATE_PATH,
     DNS_BACKUP_PATH,
     EXEC_HELPER_PATH,
+    LAN_ALLOW_JSON_PATH,
+    LAN_ALLOW_MAX_HOSTS,
+    LAN_ALLOW_TXT_PATH,
     LOCAL_EXEC_HELPER,
     LOG_PF_PATH,
     LOG_ROTATE_MAX_BYTES,
@@ -129,12 +132,15 @@ from vpnguard_core.network import (  # noqa: E402,F401
     detect_conflicting_vpn_tunnels,
     detect_foreign_dns_resolvers,
     detect_foreign_system_proxies,
+    discover_lan_devices,
     flush_dns_cache,
     format_pf_egress_rule,
     get_active_relay_endpoint,
     get_active_relay_ip,
+    get_default_gateway_ip,
     get_netwatch_process_status,
     get_pf_blocked_packets,
+    get_pf_gid888_lan_table_ips,
     get_pf_status,
     get_singbox_process_status,
     get_utun_status,
@@ -142,9 +148,14 @@ from vpnguard_core.network import (  # noqa: E402,F401
     query_http_proxy_ip,
     query_physical_ip,
     query_socks5_ip,
+    read_lan_allow_config,
     restore_system_dns,
     sync_active_server_metadata,
+    sync_pf_gid888_lan_table,
     sync_system_dns,
+    validate_lan_allow_payload,
+    validate_rfc1918_host_ip,
+    write_lan_allow_files,
     write_pf_egress_file,
 )
 from vpnguard_core.servers import (  # noqa: E402,F401
@@ -182,6 +193,9 @@ from vpnguard_core.lifecycle import (  # noqa: E402,F401
     _read_pause_until,
     cmd_dns_sync,
     cmd_explain,
+    cmd_lan_apply,
+    cmd_lan_discover,
+    cmd_lan_status,
     cmd_off,
     cmd_on,
     cmd_pause,
@@ -270,6 +284,23 @@ def main() -> int:
     p_rules_apply.add_argument("--stdin", action="store_true", help="Read rules JSON from stdin (max 1 MiB)")
     p_rules_apply.set_defaults(func=cmd_rules_apply)
 
+    # lan
+    p_lan = subparsers.add_parser("lan", help="Manage GID 888 sandbox LAN device allowlist")
+    lan_sub = p_lan.add_subparsers(dest="lan_action", help="LAN allowlist action")
+
+    p_lan_status = lan_sub.add_parser("status", help="Show GID 888 LAN allowlist status")
+    p_lan_status.add_argument("--json", action="store_true", help="Output in JSON format")
+    p_lan_status.set_defaults(func=cmd_lan_status)
+
+    p_lan_discover = lan_sub.add_parser("discover", help="Discover local Wi-Fi/LAN RFC1918 devices (read-only)")
+    p_lan_discover.add_argument("--json", action="store_true", help="Output in JSON format")
+    p_lan_discover.set_defaults(func=cmd_lan_discover)
+
+    p_lan_apply = lan_sub.add_parser("apply", help="Apply GID 888 LAN allowlist from JSON file or --stdin")
+    p_lan_apply.add_argument("path", nargs="?", help="Path to lan_allow JSON file")
+    p_lan_apply.add_argument("--stdin", action="store_true", help="Read lan_allow JSON from stdin")
+    p_lan_apply.set_defaults(func=cmd_lan_apply)
+
     # server
     p_server = subparsers.add_parser("server", help="Manage upstream Xray server configuration and profiles")
     server_sub = p_server.add_subparsers(dest="server_action", help="Server action")
@@ -328,6 +359,10 @@ def main() -> int:
 
     if args.command == "rules" and not getattr(args, "rules_action", None):
         p_rules.print_help()
+        return 1
+
+    if args.command == "lan" and not getattr(args, "lan_action", None):
+        p_lan.print_help()
         return 1
 
     if args.command == "server" and not getattr(args, "server_action", None):
