@@ -30,7 +30,6 @@ public struct SakugaButton: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
-    @FocusState private var isFocused: Bool
 
     @State private var stageRect: CGRect = .zero
     @State private var isInverted: Bool = false
@@ -89,7 +88,6 @@ public struct SakugaButton: View {
 
     public var body: some View {
         Button {
-            isFocused = false
             fireAction()
         } label: {
             HStack(spacing: compact ? 5 : 7) {
@@ -118,7 +116,7 @@ public struct SakugaButton: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: SakugaTheme.Metrics.controlRadius, style: .continuous)
-                    .strokeBorder(isFocused ? SakugaTheme.accent : borderColor, lineWidth: isFocused ? 2.8 : SakugaTheme.Metrics.borderWidth)
+                    .strokeBorder(borderColor, lineWidth: SakugaTheme.Metrics.borderWidth)
             )
             .background(
                 RoundedRectangle(cornerRadius: SakugaTheme.Metrics.controlRadius, style: .continuous)
@@ -130,8 +128,6 @@ public struct SakugaButton: View {
             )
         }
         .buttonStyle(.plain)
-        .focusable()
-        .focused($isFocused)
         .scaleEffect(x: scaleX, y: scaleY)
         .rotationEffect(.degrees(tiltDeg))
         .opacity(isEnabled ? 1.0 : 0.48)
@@ -153,7 +149,6 @@ public struct SakugaButton: View {
                 }
                 .onEnded { _ in
                     isPressed = false
-                    isFocused = false
                     if !isCalm {
                         withAnimation(.spring(response: 0.24, dampingFraction: 0.48)) {
                             scaleX = 1.0
@@ -232,7 +227,6 @@ public struct SakugaToggle: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
-    @FocusState private var isFocused: Bool
 
     @State private var stageRect: CGRect = .zero
     @State private var sequence: [Int] = [0]
@@ -267,7 +261,6 @@ public struct SakugaToggle: View {
 
         Button {
             guard isEnabled else { return }
-            isFocused = false
             let next = !isOn
             isOn = next
             playTransition(to: next, fromUser: true)
@@ -303,16 +296,9 @@ public struct SakugaToggle: View {
                 }
             }
             .frame(width: hitW, height: hitH)
-            .overlay(
-                Capsule()
-                    .strokeBorder(isFocused ? SakugaTheme.accent : .clear, lineWidth: 2.5)
-                    .padding(-3)
-            )
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .focusable()
-        .focused($isFocused)
         .opacity(isEnabled ? 1.0 : 0.5)
         .sakugaStageFrame($stageRect)
         .accessibilityLabel(label)
@@ -388,7 +374,6 @@ public struct SakugaCompactToggle: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
-    @FocusState private var isFocused: Bool
 
     public init(isOn: Binding<Bool>, label: String = "Переключатель") {
         _isOn = isOn
@@ -400,7 +385,6 @@ public struct SakugaCompactToggle: View {
     public var body: some View {
         Button {
             guard isEnabled else { return }
-            isFocused = false
             withAnimation(isCalm ? .easeOut(duration: 0.1) : .spring(response: 0.24, dampingFraction: 0.62)) {
                 isOn.toggle()
             }
@@ -411,10 +395,7 @@ public struct SakugaCompactToggle: View {
                     .frame(width: 38, height: 22)
                     .overlay(
                         Capsule()
-                            .strokeBorder(
-                                isFocused ? SakugaTheme.accent : SakugaTheme.ink,
-                                lineWidth: isFocused ? 2.4 : 1.8
-                            )
+                            .strokeBorder(SakugaTheme.ink, lineWidth: 1.8)
                     )
                     .background(
                         Capsule()
@@ -433,8 +414,6 @@ public struct SakugaCompactToggle: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .focusable()
-        .focused($isFocused)
         .opacity(isEnabled ? 1.0 : 0.45)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "Включено" : "Отключено")
@@ -452,7 +431,6 @@ public struct SakugaCheckbox: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
-    @FocusState private var isFocused: Bool
 
     @State private var stageRect: CGRect = .zero
     @State private var boxScale: CGFloat = 1.0
@@ -470,7 +448,6 @@ public struct SakugaCheckbox: View {
     public var body: some View {
         Button {
             guard isEnabled else { return }
-            isFocused = false
             let next = !isChecked
             isChecked = next
             animateChange(checked: next)
@@ -482,7 +459,7 @@ public struct SakugaCheckbox: View {
                         .frame(width: 20, height: 20)
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(isFocused ? SakugaTheme.accent : SakugaTheme.ink, lineWidth: isFocused ? 2.6 : 2)
+                                .strokeBorder(SakugaTheme.ink, lineWidth: 2)
                         )
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -508,8 +485,6 @@ public struct SakugaCheckbox: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focusable()
-        .focused($isFocused)
         .opacity(isEnabled ? 1.0 : 0.45)
         .onAppear {
             trimEnd = isChecked ? 1.0 : 0.0
@@ -570,7 +545,6 @@ public struct SakugaTabs<ID: Hashable>: View {
     @Environment(\.sakugaFX) private var fx
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
-    @FocusState private var focusedTab: ID?
 
     @State private var itemRects: [ID: CGRect] = [:]
 
@@ -586,9 +560,7 @@ public struct SakugaTabs<ID: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 let isSelected = item.id == selection
-                let isTabFocused = focusedTab == item.id
                 Button {
-                    focusedTab = nil
                     guard selection != item.id else { return }
                     let oldIdx = items.firstIndex(where: { $0.id == selection }) ?? 0
                     let dir: CGFloat = index >= oldIdx ? 1 : -1
@@ -615,18 +587,13 @@ public struct SakugaTabs<ID: Hashable>: View {
                                     .fill(SakugaTheme.card)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .strokeBorder(isTabFocused ? SakugaTheme.accent : SakugaTheme.ink, lineWidth: isTabFocused ? 2.4 : 2)
+                                            .strokeBorder(SakugaTheme.ink, lineWidth: 2)
                                     )
                                     .matchedGeometryEffect(id: "sakugaTabIndicator", in: tabNamespace)
-                            } else if isTabFocused {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(SakugaTheme.accent, lineWidth: 2)
                             }
                         }
                 }
                 .buttonStyle(.plain)
-                .focusable()
-                .focused($focusedTab, equals: item.id)
                 .background(
                     GeometryReader { geo in
                         Color.clear

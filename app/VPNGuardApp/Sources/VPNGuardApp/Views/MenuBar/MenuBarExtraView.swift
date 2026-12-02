@@ -53,14 +53,14 @@ public struct MenuBarExtraView: View {
                 // MARK: - Block 2: Location / Server + Exit IP + Inline Switcher
                 serverAndLocationCard
             }
-            .padding(.horizontal, VGComponentTokens.Popover.padding)
-            .padding(.top, VGPrimitives.Space.s14)
-            .padding(.bottom, VGComponentTokens.Popover.padding)
+            .padding(VGComponentTokens.Popover.padding)
             .frame(width: VGComponentTokens.Popover.width)
             .fixedSize(horizontal: false, vertical: true)
-            .background(VGTokens.Colors.backgroundContent)
-            .background(MenuBarWindowAnchor())
         }
+        .frame(width: VGComponentTokens.Popover.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(VGTokens.Colors.backgroundContent)
+        .background(MenuBarWindowAnchor())
         .onChange(of: vm.servers.count) { _, newCount in
             if newCount <= 1 {
                 isServerListExpanded = false
@@ -446,7 +446,27 @@ public struct MenuBarExtraView: View {
     }
 }
 
-/// Keeps the MenuBarExtra(.window) top edge pinned below the menu bar when dynamic banners resize the popover.
+/// Pure geometry helper for sizing and anchoring the MenuBarExtra(.window) frame below the menu bar.
+enum MenuBarPopoverGeometry {
+    static func anchoredFrame(
+        currentFrame: NSRect,
+        targetFrameSize: NSSize,
+        anchorMaxY: CGFloat?,
+        visibleFrame: NSRect
+    ) -> NSRect {
+        let targetMaxY = min(anchorMaxY ?? (visibleFrame.maxY - 4), visibleFrame.maxY)
+        let newY = max(visibleFrame.minY, targetMaxY - targetFrameSize.height)
+        return NSRect(
+            x: currentFrame.origin.x,
+            y: newY,
+            width: targetFrameSize.width,
+            height: targetFrameSize.height
+        )
+    }
+}
+
+/// Keeps the MenuBarExtra(.window) top edge pinned below the menu bar and forces the window
+/// to shrink/grow to match SwiftUI's `fittingSize` so no transparent gaps appear.
 private struct MenuBarWindowAnchor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -454,6 +474,7 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
         let view = NSView(frame: .zero)
         DispatchQueue.main.async {
             context.coordinator.attach(to: view.window)
+            context.coordinator.reanchorIfNeeded()
         }
         return view
     }
@@ -487,6 +508,7 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
             guard let window, self.window !== window else { return }
             removeObservers()
             self.window = window
+            window.backgroundColor = NSColor(VGTokens.Colors.backgroundContent)
             resetAnchor(for: window)
 
             let nc = NotificationCenter.default
@@ -503,6 +525,7 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 guard let self, let win = self.window else { return }
+                win.backgroundColor = NSColor(VGTokens.Colors.backgroundContent)
                 self.resetAnchor(for: win)
                 self.reanchorIfNeeded()
             })
@@ -538,15 +561,34 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
             }
 
             let visible = screen.visibleFrame
-            let targetMaxY = min(anchorMaxY ?? (visible.maxY - 4), visible.maxY)
             let frame = window.frame
-            if abs(frame.maxY - targetMaxY) > 2 {
-                let newY = max(visible.minY, targetMaxY - frame.height)
-                if abs(frame.origin.y - newY) > 0.5 {
-                    isAdjustingFrame = true
-                    window.setFrameOrigin(NSPoint(x: frame.origin.x, y: newY))
-                    isAdjustingFrame = false
+            var targetFrameSize = frame.size
+
+            if let contentView = window.contentView {
+                contentView.layoutSubtreeIfNeeded()
+                let fitting = contentView.fittingSize
+                if fitting.width > 20, fitting.height > 20 {
+                    let fittedFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: fitting)).size
+                    if abs(fittedFrameSize.width - frame.width) > 1.0 || abs(fittedFrameSize.height - frame.height) > 1.0 {
+                        targetFrameSize = fittedFrameSize
+                    }
                 }
+            }
+
+            let desired = MenuBarPopoverGeometry.anchoredFrame(
+                currentFrame: frame,
+                targetFrameSize: targetFrameSize,
+                anchorMaxY: anchorMaxY,
+                visibleFrame: visible
+            )
+
+            let sizeChanged = abs(desired.width - frame.width) > 1.0 || abs(desired.height - frame.height) > 1.0
+            let originChanged = abs(desired.origin.y - frame.origin.y) > 0.5 && (sizeChanged || abs(frame.maxY - min(anchorMaxY ?? (visible.maxY - 4), visible.maxY)) > 2.0)
+
+            if sizeChanged || originChanged {
+                isAdjustingFrame = true
+                window.setFrame(desired, display: true)
+                isAdjustingFrame = false
             }
         }
     }

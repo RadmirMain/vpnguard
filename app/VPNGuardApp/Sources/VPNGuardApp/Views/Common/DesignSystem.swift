@@ -545,7 +545,6 @@ public struct VGIconButtonStyle: ButtonStyle {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
-    @FocusState private var isFocused: Bool
     @State private var isHovered = false
 
     public init(isDestructive: Bool = false) {
@@ -563,17 +562,7 @@ public struct VGIconButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous)
                     .fill(backgroundColor(isPressed: configuration.isPressed))
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        isFocused ? VGTokens.Colors.accentPrimary : .clear,
-                        lineWidth: 2
-                    )
-            )
             .contentShape(RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous))
-            .focusable()
-            .focusEffectDisabled()
-            .focused($isFocused)
             .onHover { hovering in
                 withAnimation(VGTokens.Motion.hover(reduceMotion: reduceMotion)) {
                     isHovered = hovering
@@ -607,7 +596,6 @@ public struct VGSurfaceButtonStyle: ButtonStyle {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
-    @FocusState private var isFocused: Bool
     @State private var isHovered = false
 
     public init(isHighlighted: Bool = false, highlightTint: Color = VGTokens.Colors.accentPrimary) {
@@ -624,10 +612,8 @@ public struct VGSurfaceButtonStyle: ButtonStyle {
             .overlay(
                 RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous)
                     .strokeBorder(
-                        isFocused
-                            ? SakugaTheme.accent
-                            : (isHighlighted ? highlightTint : SakugaTheme.ink),
-                        lineWidth: isFocused ? 2.4 : 1.6
+                        isHighlighted ? highlightTint : SakugaTheme.ink,
+                        lineWidth: 1.6
                     )
             )
             .background(
@@ -639,9 +625,6 @@ public struct VGSurfaceButtonStyle: ButtonStyle {
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: VGComponentTokens.Button.cornerRadius, style: .continuous))
-            .focusable()
-            .focusEffectDisabled()
-            .focused($isFocused)
             .onHover { hovering in
                 withAnimation(VGTokens.Motion.hover(reduceMotion: reduceMotion)) {
                     isHovered = hovering

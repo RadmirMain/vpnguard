@@ -28,5 +28,11 @@
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>VPNGuard использует доступ к папке рабочего стола для проверки и запуска локальных обновлений из репозитория разработки.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>VPNGuard использует доступ к папке документов для проверки и запуска локальных обновлений из репозитория разработки.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>VPNGuard использует доступ к папке загрузок для проверки и запуска локальных обновлений.</string>
 </dict>
 </plist>

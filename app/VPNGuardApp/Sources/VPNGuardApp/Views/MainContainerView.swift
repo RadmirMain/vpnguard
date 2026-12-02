@@ -315,13 +315,11 @@ private struct SakugaSidebarItem: View {
     let action: (CGRect) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var isFocused: Bool
     @State private var isHovered: Bool = false
     @State private var stageRect: CGRect = .zero
 
     var body: some View {
         Button {
-            isFocused = false
             action(stageRect)
         } label: {
             HStack(spacing: VGPrimitives.Space.s10) {
@@ -367,9 +365,6 @@ private struct SakugaSidebarItem: View {
             .contentShape(RoundedRectangle(cornerRadius: SakugaTheme.Metrics.controlRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($isFocused)
         .onHover { hovering in
             withAnimation(VGTokens.Motion.hover(reduceMotion: reduceMotion)) {
                 isHovered = hovering
@@ -387,14 +382,12 @@ private struct SakugaSidebarItem: View {
     }
 
     private var borderColor: Color {
-        if isFocused { return SakugaTheme.accent }
         if isSelected { return SakugaTheme.ink }
         if isHovered { return SakugaTheme.ink.opacity(0.35) }
         return .clear
     }
 
     private var borderWidth: CGFloat {
-        if isFocused { return 2.4 }
         if isSelected { return 1.8 }
         if isHovered { return 1.4 }
         return 0
