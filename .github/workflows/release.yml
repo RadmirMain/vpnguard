@@ -31,7 +31,7 @@ jobs:
 
       - name: Run Python unit tests
         run: |
-          python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py tests/test_vpnguard_core_dag.py -v
+          python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py tests/test_vpnguard_core_dag.py tests/test_lan_allow.py -v
 
       - name: Determine release version
         id: ver

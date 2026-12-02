@@ -76,6 +76,7 @@
    - Параллельный холодный старт (`refreshStatus --fast` + конкурентная загрузка правил/серверов) и гибридный мониторинг: нативный `utun99`-зонд каждые 2.5с, локальный `--fast` опрос каждые 45с, health-check прокси каждые 25с через переиспользуемую `URLSession` и `NWPathMonitor` для обновления UI (системный `dns-sync` / `sync-pf` при смене сети и пробуждении выполняет headless-демон `vpnguard-netwatch`).
 3. **«Приложения» (Apps)**:
    - Правила маршрутизации по `.app`-бандлу (`process_path_regex`) и CLI-бинарникам (`process_path`) с режимами `Туннель` / `Напрямую` / `Блок` и кешированием иконок (`AppIconCache`).
+   - Опциональный **доступ песочницы (`GID 888`) к локальным устройствам**: точечный allowlist одиночных RFC1918 IPv4 (роутер, ТВ-приставка) через PF-таблицу `<gid888_lan_allow>` и `NO_PROXY` с автопоиском устройств в текущей Wi-Fi подсети (**«Найти в Wi-Fi»** → `vpnguard lan discover --json`), принудительной блокировкой DNS `:53/:853` и сохранением изоляции от WAN.
 4. **«Сайты и домены» (Websites)**:
    - Пользовательские домены с валидацией хостов, учётом специфичности поддоменов и системными пресетами (*AI-сервисы через туннель*, *Сервисы РФ напрямую*, *Блокировка QUIC UDP:443*).
 5. **«Монитор трафика» (Traffic Monitor)**:
@@ -86,10 +87,10 @@
    - **Пинг серверов** в обход `utun99` (`GID 890` + `IP_BOUND_IF`), и **Auto-Failover** (3 пробы → прямой UDP DNS ре-синк `vpnguard/egress` → переключение на быстрейший сервер → 5-минутный cooldown цикла с активным Kill-Switch).
    - Транзакционное переключение: при выключенном VPN обновляет конфиги без запуска демонов; при активном проверяет `18088/18089` + `utun99` и полностью откатывает конфиги, `vpnguard/egress` и демоны на `.bak` при сбое.
 7. **«Диагностика и логи» (Diagnostics)**:
-   - Две под-вкладки: **«Аудит утечек»** (15-точечный чек-лист `vpnguard test --json` со статусами `PASS` / `DEGRADED` / `UNKNOWN` / `FAIL`, проверкой конфликтующих VPN/прокси/FakeIP DNS и живой проверкой `Darwin.getgroups` на отсутствие `GID 888` в сессии) и **«Системные логи»** (последние 150 строк `sing-box`, `Xray`, `PF / Boot` через быстрый бинарный `seek` с безопасной ротацией на `8 MiB`, состояние `PF Rules` / `scutil --dns` / `utun99`, асинхронный рендер с подсветкой всех совпадений, маскированием секретов и экспортом отчёта в Markdown).
+   - Две под-вкладки: **«Аудит утечек»** (16-точечный чек-лист `vpnguard test --json` со статусами `PASS` / `DEGRADED` / `UNKNOWN` / `FAIL`, проверкой конфликтующих VPN/прокси/FakeIP DNS и живой проверкой `Darwin.getgroups` на отсутствие `GID 888` в сессии) и **«Системные логи»** (последние 150 строк `sing-box`, `Xray`, `PF / Boot` через быстрый бинарный `seek` с безопасной ротацией на `8 MiB`, состояние `PF Rules` / `scutil --dns` / `utun99`, асинхронный рендер с подсветкой всех совпадений, маскированием секретов и экспортом отчёта в Markdown).
 8. **Встроенное обновление (`Обновление…`)**:
    - **GitHub Releases**: тихая проверка `api.github.com/repos/RadmirMain/vpnguard/releases/latest` (с `ETag` / `If-None-Match` и `403` redirect-фолбэком), скачивание `VPNGuard-macos-arm64.zip`, проверка подписи **Ed25519** + **SHA-256**, атомарный staging в `/Applications` и перезапуск (`~/Library/Logs/VPNGuard/github-update-relaunch.log`). При изменении встроенного `backend.sha256` предлагает обновить системные демоны через Touch ID (`install.sh --backend-only`).
-   - **Режим разработчика (`update.sh`)**: локальная пересборка из репозитория (при наличии `update.sh`) с проверкой `frontend.sha256` и `backend.sha256`.
+   - **Режим разработчика (`update.sh`)**: локальная пересборка из репозитория (при наличии `update.sh`) с проверкой `frontend.sha256`, `backend.sha256` и TCC preflight для защищённых папок (`Desktop` / `Documents` / `Downloads`).
 
 ---
 
@@ -142,11 +143,14 @@ sudo ./install.sh
 | `sudo vpnguard pause <300\|900>` | Режим авторизации Wi-Fi (Captive Portal): сохраняет PF-блокировку `GID 888/889/890`, восстанавливает DHCP DNS, следит за `captive.apple.com` и сном с `pause_token`. |
 | `sudo vpnguard resume-if-expired` | Немедленный возврат защиты, если время `pause_until` уже истекло. |
 | `sudo vpnguard dns-sync` | Идемпотентная синхронизация DNS (`1.1.1.1`) на активных физических `en*`-интерфейсах (`flush_dns_cache` только при изменениях). |
-| `sudo vpnguard test [--json]` | 15-точечный активный аудит утечек (`PASS`/`DEGRADED`/`UNKNOWN`/`FAIL`: PF, GID 888/889/890, DNS, IPv6, `utun99`, `netwatch`, сессия `getgroups()`, конфликтующие VPN/прокси/FakeIP DNS). |
+| `sudo vpnguard test [--json]` | 16-точечный активный аудит утечек (`PASS`/`DEGRADED`/`UNKNOWN`/`FAIL`: PF, GID 888/889/890, DNS, IPv6, `utun99`, `netwatch`, сессия `getgroups()`, конфликтующие VPN/прокси/FakeIP DNS, LAN-барьер). |
 | `vpnguard explain <target> [--json]` | Static Policy разбор маршрутизации (PF/GID + `rules.json` + перекрытые правила) для домена, URL или приложения. |
 | `sudo vpnguard logs --json` | Последние 150 строк логов (быстрый `seek` с конца) + `pfctl`/`scutil --dns`/`ifconfig utun99` с маскированием секретов. |
 | `sudo vpnguard rules get` | Вывод текущего `rules.json`. |
 | `sudo vpnguard rules apply [--stdin \| <path>]` | Валидация и атомарное применение `rules.json` с откатом на `.bak`. |
+| `sudo vpnguard lan status [--json]` | Статус опционального LAN allowlist (`GID 888`), активная таблица PF и `default_gateway`. |
+| `sudo vpnguard lan discover [--json]` | Read-only поиск локальных RFC1918 Wi-Fi устройств (ARP + QU mDNS `224.0.0.251:5353` + OUI + порты `5555/8008/8009/22/80/443`, до `/24`). |
+| `sudo vpnguard lan apply [--stdin \| <path>]` | Валидация RFC1918 IPv4, атомарное обновление `lan_allow.json` / `gid888_lan_allow.txt`, `pfctl -T replace`/`-T flush` и `pfctl -k` с откатом. |
 | `sudo vpnguard server list [--json]` | Список настроенных upstream-профилей. |
 | `sudo vpnguard server ping --json` | Прямой замер TCP RTT до всех серверов через `GID 890` + `IP_BOUND_IF` в обход `utun99`. |
 | `sudo vpnguard server sync-pf` | Прямой UDP DNS ре-синк релея (`GID 890`) и обновление `vpnguard/egress` (+ `sing-box.json` при смене IP). |
@@ -164,7 +168,7 @@ sudo ./install.sh
 
 ```bash
 # 1. Оффлайн Python unit-тесты (без живого прокси и root)
-python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py tests/test_vpnguard_core_dag.py -v
+python3 -m unittest tests/test_pf_syntax.py tests/test_singbox_config.py tests/test_vless_parser.py tests/test_logs_and_routing.py tests/test_pause_resume.py tests/test_server_ping.py tests/test_vpnguard_core_dag.py tests/test_lan_allow.py -v
 
 # Полный набор Python-тестов на настроенном хосте (включая test_launcher.py и test_proxy.py)
 python3 -m unittest discover -s tests -v
@@ -173,8 +177,8 @@ python3 -m unittest discover -s tests -v
 swift test --package-path app/VPNGuardApp
 swift build --package-path app/VPNGuardApp -c release --arch arm64
 
-# 3. Живой 15-точечный аудит безопасности
-vpnguard test
+# 3. Живой 16-точечный аудит безопасности
+sudo vpnguard test
 
 # 4. Полное удаление (останавливает приложение/watcher, выгружает LaunchDaemons/Agent и сохраняет бэкап servers.json в ~/.vpnguard-backup/)
 sudo ./uninstall.sh

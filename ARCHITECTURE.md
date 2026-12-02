@@ -54,7 +54,7 @@
                    ▼                           ▼
 ┌────────────────────────────────────────────────────────────────────────┐
 │ ЯДРО macOS XNU PF (/etc/pf.anchors/vpnguard + vpnguard/egress)        │
-│ • GID 888 (vpnguard-exec): только lo0 + block return out quick all     │
+│ • GID 888 (vpnguard-exec): lo0 + <gid888_lan_allow> (без :53/:853) + block │
 │ • GID 889 (_vpnguard_proxy): lo0:18088/18089 + anchor "egress" + drop  │
 │ • GID 890 (sing-box & bypass workers): pass out quick inet group 890   │
 │ • lo0 & utun99: pass quick all                                         │
@@ -76,9 +76,12 @@
 ### 3.1. Основной анкор `/etc/pf.anchors/vpnguard`
 ```pf
 table <lan_networks> const { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 }
+table <gid888_lan_allow> persist
 
 # GID 888 (Sandbox Client Jail)
 pass quick on lo0 proto { tcp, udp } from { 127.0.0.0/8, ::1 } to { 127.0.0.0/8, ::1 } group 888 flags any keep state (if-bound)
+block return out quick inet proto { tcp, udp } from any to <gid888_lan_allow> port { 53, 853 } group 888
+pass out quick inet proto { tcp, udp, icmp } from any to <gid888_lan_allow> group 888 keep state
 block return out quick all group 888
 
 # GID 889 (vpnguard-proxy / Xray Daemon)
@@ -100,6 +103,7 @@ block return out quick proto { tcp, udp } from any to <lan_networks> port 53
 # Локальные сети и link-local IPv6 (строго NDP/ICMPv6 и Bonjour mDNSv6)
 pass quick inet proto udp from any port 67:68 to any port 67:68 no state
 pass quick inet proto udp from any to 224.0.0.0/4 no state
+pass quick inet proto udp from any to 255.255.255.255/32 no state
 pass quick inet proto udp from any to <lan_networks> no state
 pass quick inet proto udp from <lan_networks> to any no state
 pass quick inet proto tcp from any to <lan_networks> no state
@@ -119,7 +123,7 @@ block return out quick all
 ```pf
 pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group 889 keep state (if-bound)
 ```
-Загружается через `pfctl -a vpnguard/egress -f /usr/local/etc/vpnguard/pf.egress.conf` при старте в [vpnguard-pf-boot.sh](src/pf/vpnguard-pf-boot.sh), при переключении серверов и при `vpnguard server sync-pf`. При выключении (`off`/`flush`/`stop`) анкоры `vpnguard/egress` и `vpnguard` сбрасываются строго **до** снятия PF-токена `pfctl -X` и удаления `/var/run/vpnguard/pf.token`; при включении существующий токен переиспользуется только при `Status: Enabled` в `pfctl -s info`.
+Загружается через `pfctl -a vpnguard/egress -f /usr/local/etc/vpnguard/pf.egress.conf` при старте в [vpnguard-pf-boot.sh](src/pf/vpnguard-pf-boot.sh), при переключении серверов и при `vpnguard server sync-pf`. При старте `vpnguard-pf-boot.sh` также синхронизирует таблицу `<gid888_lan_allow>` из `/usr/local/etc/vpnguard/gid888_lan_allow.txt` (`-T replace` или `-T flush`, если файл пустой/отсутствует, а также `-T flush` в режиме `captive`). При выключении (`off`/`flush`/`stop`) анкоры `vpnguard/egress` и `vpnguard` сбрасываются строго **до** снятия PF-токена `pfctl -X` и удаления `/var/run/vpnguard/pf.token`; при включении существующий токен переиспользуется только при `Status: Enabled` в `pfctl -s info`.
 
 ### 3.3. Обходные проверки через `GID 890 + IP_BOUND_IF = 25`
 При включённом `utun99` обычный трафик уходит в туннель до проверки PF. Чтобы измерить реальный пинг серверов (`server ping --json`) или напрямую отрезолвить домен релея (`server sync-pf`, `activate_server`, `_cmd_on_locked`), `_run_in_gid890_worker()` форкает дочерний процесс, сбрасывает права в последовательности `os.setgroups([890])` → `os.setgid(890)` → `os.setuid(nobody)`, привязывает TCP/UDP-сокеты к физическому интерфейсу (из `netstat -rn -f inet`, исключая `utun*`/`lo*`/`awdl*`) через `setsockopt(IPPROTO_IP, 25, ...)` и ограничивает ожидание результата через `select.select()` с `SIGKILL` + `waitpid()` по таймауту.
@@ -159,11 +163,11 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 
 ### 5.2. Модель `sudoers` (ноль `*`) и блокировка состояния
 `/etc/sudoers.d/vpnguard` разрешает исключительно точные команды:
-- `--stdin` (с ограничением `MAX_STDIN_BYTES = 1 MiB` в `read_stdin_bounded()`): `rules apply --stdin`, `server import-vless --stdin`, `server activate --stdin`, `server delete --stdin`, `server update --stdin`.
-- Точные команды без пользовательских аргументов: `on`, `off`, `pause 300`, `pause 900`, `resume-if-expired`, `dns-sync`, `status`, `status --json`, `status --json --fast`, `rules get`, `server list`, `server list --json`, `server ping --json`, `server sync-pf`, `test`, `test --json`, `logs --json`, а также read-only `pfctl`.
-- Мутирующие команды (`on`, `off`, `pause`, `resume-if-expired`, `dns-sync`, `rules apply`, `server import-vless`, `server activate`, `server delete`, `server sync-pf`, `server update`) и фаза возврата в `pause-watcher` сериализуются через re-entrant неблокирующий `acquire_state_lock()` (`fcntl.flock`, `/var/run/vpnguard/state.lock`, таймаут 15с).
+- `--stdin` (с ограничением `MAX_STDIN_BYTES = 1 MiB` в `read_stdin_bounded()`): `rules apply --stdin`, `lan apply --stdin`, `server import-vless --stdin`, `server activate --stdin`, `server delete --stdin`, `server update --stdin`.
+- Точные команды без пользовательских аргументов: `on`, `off`, `pause 300`, `pause 900`, `resume-if-expired`, `dns-sync`, `status`, `status --json`, `status --json --fast`, `rules get`, `lan status --json`, `lan discover --json`, `server list`, `server list --json`, `server ping --json`, `server sync-pf`, `test`, `test --json`, `logs --json`, а также read-only `pfctl`.
+- Мутирующие команды (`on`, `off`, `pause`, `resume-if-expired`, `dns-sync`, `rules apply`, `lan apply`, `server import-vless`, `server activate`, `server delete`, `server sync-pf`, `server update`) и фаза возврата в `pause-watcher` сериализуются через re-entrant неблокирующий `acquire_state_lock()` (`fcntl.flock`, `/var/run/vpnguard/state.lock`, таймаут 15с). Read-only `lan discover --json` не берёт lock, ограничивает скан до `/24` на физическом интерфейсе, использует неблокирующую UDP-пробу для ARP, прямой QU mDNS (`0x8000`) на `224.0.0.251:5353`, OUI/`Private MAC` и TCP-проверку (`5555`, `8008`, `8009`, `22`, `80`, `443`).
 - Системная копия CLI запускается с `python3 -sB` (а инсталлятор с `python3 -IB`), что исключает появление `__pycache__/*.pyc` в `/usr/local/share/vpnguard/src/`.
-- Модульная структура CLI (`src/vpnguard.py` + `src/vpnguard_core/`) организована как строгий DAG сверху вниз: `constants` → `system` → `gid890_worker` / `routing` → `network` → `servers` / `sandbox` → `lifecycle` → `diagnostics` (где `cmd_test` разбит на 15 отдельных `_audit_check_*` функций).
+- Модульная структура CLI (`src/vpnguard.py` + `src/vpnguard_core/`) организована как строгий DAG сверху вниз: `constants` → `system` → `gid890_worker` / `routing` → `network` → `servers` / `sandbox` → `lifecycle` → `diagnostics` (где `cmd_test` разбит на 16 отдельных `_audit_check_*` функций).
 
 ### 5.3. Санитизация и ротация диагностических логов (`vpnguard logs --json`)
 Логи в `/var/log/vpnguard*.log` недоступны непривилегированному GUI напрямую (`640 root:wheel` / `_vpnguard_proxy`).
@@ -210,6 +214,7 @@ app/VPNGuardApp/
 │       ├── Models/
 │       │   ├── AuditModels.swift        # AuditStatus (.pass/.degraded/.unknown/.fail), AuditReport
 │       │   ├── DiagnosticsModels.swift  # DiagnosticsLogsSnapshot
+│       │   ├── LanAllowModels.swift     # LanHostEntry, LanAllowStatus, LanDiscoveredDevice, LanDiscoverResponse, LanAllowValidator
 │       │   ├── RulesModels.swift
 │       │   ├── ServerModels.swift       # VlessPreviewParser, ServerPingResult, UpdateCheckResult
 │       │   ├── StatusModels.swift       # ProtectionState (+ .tunnelRecovering), SystemStatus (+ pauseUntil, netwatchActive, conflict fields)
@@ -228,15 +233,16 @@ app/VPNGuardApp/
 │       │   └── VGFormatters.swift       # Форматтеры PID/протоколов/байтов/времени/таймеров и ANSI-подсветка логов
 │       ├── ViewModels/
 │       │   ├── DiagnosticsController.swift    # Аудит, загрузка логов, генерация/копирование Markdown-отчёта
+│       │   ├── LanAllowController.swift       # Опциональный GID 888 LAN allowlist + Wi-Fi discoverDevices()
 │       │   ├── PauseSessionController.swift   # Captive Portal пауза, таймер и NSWorkspace willSleep/didWake
 │       │   ├── RulesStore.swift               # Правила приложений/доменов, валидация, 1-click upsert
 │       │   ├── ServerFailoverController.swift # Профили серверов, GID 890 ping, health-check и Auto-Failover
 │       │   └── VPNGuardViewModel.swift        # Главный фасад (stateEpoch, NWPathMonitor, проброс objectWillChange)
 │       └── Views/
-│           ├── Apps/ (AppPickerSheet.swift, AppsManagementView.swift — стабильный Binding по id + AppIconCache)
+│           ├── Apps/ (AppPickerSheet.swift, AppsManagementView.swift, LanAllowSectionCard.swift — стабильный Binding по id + AppIconCache + LAN allowlist & Wi-Fi discovery)
 │           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache], ToastView.swift)
 │           ├── Dashboard/DashboardView.swift     # Статус изоляции (+ NetWatch), баннеры конфликтов (Happ/VPN/Proxy/FakeIP DNS) + --force
-│           ├── Diagnostics/DiagnosticsView.swift # 15-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
+│           ├── Diagnostics/DiagnosticsView.swift # 16-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
 │           ├── MenuBar/MenuBarExtraView.swift    # Компактный поповер (316 pt): статус, SakugaToggle, сервер/Exit IP, inline-переключение
 │           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress, SakugaCompactSpinner], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
@@ -244,7 +250,7 @@ app/VPNGuardApp/
 │           ├── Websites/WebsitesManagementView.swift # Стабильный Binding по id + адаптивный LazyVGrid пресетов
 │           └── MainContainerView.swift           # Бесшовный hiddenTitleBar + кастомный Sakuga-сайдбар (SakugaSidebarItem) + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
 └── Tests/VPNGuardAppTests/
-    └── VPNGuardAppTests.swift                # 23 unit-теста (AuditStatus, netwatchActive, TrafficAggregator, DomainControllers + objectWillChange, SakugaSpring, Ed25519, WCAG)
+    └── VPNGuardAppTests.swift                # Unit-тесты (AuditStatus, LanAllowValidator, TrafficAggregator, DomainControllers, SakugaSpring, Ed25519, WCAG)
 ```
 
 ---
@@ -274,6 +280,8 @@ app/VPNGuardApp/
 | Метаданные сервера | `/usr/local/etc/vpnguard/active_server.json` | `root:wheel 644` | Не-секретное имя/ID/хост |
 | Бэкап системного DNS | `/usr/local/etc/vpnguard/dns_backup.json` | `root:wheel 644` | Исходные DNS до `vpnguard on` |
 | Динамические правила | `/usr/local/etc/vpnguard/rules.json` | `root:wheel 644` | Правила приложений/доменов |
+| Конфиг LAN allowlist | `/usr/local/etc/vpnguard/lan_allow.json` | `root:wheel 644` | Опциональный список RFC1918 хостов для `GID 888` |
+| Таблица PF для `GID 888` | `/usr/local/etc/vpnguard/gid888_lan_allow.txt` | `root:wheel 644` | Runtime IP-список для `pfctl` и `vpnguard-exec` (0 Б при выкл.) |
 | Хеш бэкенда | `/usr/local/etc/vpnguard/backend.sha256` | `root:wheel 644` | Эталон для `update.sh` и `GitHubReleaseUpdater` |
 | Хеш NetWatch | `/usr/local/etc/vpnguard/netwatch.sha256` | `root:wheel 644` | Эталон `vpnguard-netwatch` (до `codesign`) для `update.sh` |
 | Блокировка мутаций | `/var/run/vpnguard/state.lock` | `root:wheel 644` | Межпроцессный `flock` состояния CLI |
