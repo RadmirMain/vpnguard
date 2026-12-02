@@ -697,4 +697,72 @@ final class VPNGuardAppTests: XCTestCase {
         XCTAssertEqual(decoded.devices[1].hostname, "esp32-lamp")
         XCTAssertEqual(decoded.devices[1].services, ["ADB"])
     }
+
+    func testMenuBarShieldIconStatesAndRetinaRendering() throws {
+        let disconnected = MenuBarShieldIcon.render(state: .disconnected)
+        XCTAssertEqual(disconnected.size, NSSize(width: 18, height: 18))
+        XCTAssertTrue(disconnected.isTemplate)
+
+        let connected = MenuBarShieldIcon.render(state: .connected)
+        XCTAssertEqual(connected.size, NSSize(width: 18, height: 18))
+        XCTAssertFalse(connected.isTemplate)
+
+        let connecting0 = MenuBarShieldIcon.render(state: .connecting(frame: 0))
+        let connecting1 = MenuBarShieldIcon.render(state: .connecting(frame: 1))
+        let connecting2 = MenuBarShieldIcon.render(state: .connecting(frame: 2))
+        XCTAssertEqual(connecting0.size, NSSize(width: 18, height: 18))
+        XCTAssertTrue(connecting0.isTemplate)
+        XCTAssertTrue(connecting1.isTemplate)
+        XCTAssertTrue(connecting2.isTemplate)
+
+        let error = MenuBarShieldIcon.render(state: .error)
+        XCTAssertEqual(error.size, NSSize(width: 18, height: 18))
+        XCTAssertFalse(error.isTemplate)
+
+        // Render into a 2x Retina bitmap context (36x36 px) to verify crisp backing output,
+        // color accuracy, and negative-space diagonal cut transparency.
+        func renderRetinaRGBA(_ image: NSImage) -> [UInt8] {
+            let width = 36
+            let height = 36
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+            let ctx = CGContext(
+                data: &pixels,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.scaleBy(x: 2.0, y: 2.0)
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            image.draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
+            NSGraphicsContext.restoreGraphicsState()
+            return pixels
+        }
+
+        let connectedPixels = renderRetinaRGBA(connected)
+        let errorPixels = renderRetinaRGBA(error)
+        let frame0Pixels = renderRetinaRGBA(connecting0)
+        let frame2Pixels = renderRetinaRGBA(connecting2)
+
+        // Center pixel (9.0, 9.0) -> (18, 18) sits inside the negative-space diagonal cut: alpha == 0
+        let centerOffset = (18 * 36 + 18) * 4
+        XCTAssertEqual(connectedPixels[centerOffset + 3], 0)
+        XCTAssertEqual(errorPixels[centerOffset + 3], 0)
+
+        // Upper-left shield body (x=6.0, y=12.5 -> top-down px col=12, row=11) should have
+        // emerald green in connected and dark red in error.
+        let bodyOffset = (11 * 36 + 12) * 4
+        XCTAssertGreaterThan(connectedPixels[bodyOffset + 1], connectedPixels[bodyOffset + 0]) // G > R
+        XCTAssertGreaterThan(connectedPixels[bodyOffset + 3], 200)
+        XCTAssertGreaterThan(errorPixels[bodyOffset + 0], errorPixels[bodyOffset + 1]) // R > G
+        XCTAssertGreaterThan(errorPixels[bodyOffset + 3], 200)
+
+        // Connecting frames 0 and 2 must differ as the halves close together
+        XCTAssertNotEqual(frame0Pixels, frame2Pixels)
+    }
 }

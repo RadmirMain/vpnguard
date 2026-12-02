@@ -31,8 +31,7 @@ public struct VPNGuardApp: App {
                         }
                     }
                 } else {
-                    Image(systemName: vm.isProtectionActive ? "shield.fill" : (vm.isTunnelRecovering ? "exclamationmark.shield.fill" : "shield.slash.fill"))
-                        .foregroundStyle(vm.isProtectionActive ? VGTokens.Colors.statusProtected : (vm.isTunnelRecovering ? VGTokens.Colors.statusWarning : VGTokens.Colors.textSecondary))
+                    MenuBarShieldLabel(vm: vm)
                 }
             }
         }

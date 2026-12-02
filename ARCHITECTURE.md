@@ -243,14 +243,14 @@ app/VPNGuardApp/
 │           ├── Common/ (DesignTokens.swift [VGPrimitives, VGTokens, VGComponentTokens], DesignSystem.swift [VGCard, VGLoadingStateView, VGErrorBanner, VGIconButtonStyle, VGSurfaceButtonStyle, AppIconCache], ToastView.swift)
 │           ├── Dashboard/DashboardView.swift     # Статус изоляции (+ NetWatch), баннеры конфликтов (Happ/VPN/Proxy/FakeIP DNS) + --force
 │           ├── Diagnostics/DiagnosticsView.swift # 16-точечный 4-статусный аудит + Darwin.getgroups GID 888 + логи + ViewThatFits
-│           ├── MenuBar/MenuBarExtraView.swift    # Компактный поповер (316 pt): статус, SakugaToggle, сервер/Exit IP, inline-переключение
+│           ├── MenuBar/ (MenuBarExtraView.swift — компактный поповер 316 pt; MenuBarShieldIcon.swift — кастомный 18×18 Kiri-Shield рендерер и MenuBarShieldLabel для 4 состояний)
 │           ├── Sakuga/ (SakugaTheme.swift, SakugaControls.swift [SakugaButton, SakugaToggle, SakugaCompactToggle, SakugaCheckbox, SakugaTabs, SakugaProgress, SakugaCompactSpinner], SakugaFXEngine.swift, SakugaSpring.swift, SakugaStageOverlay.swift, SakugaToggleSprites.swift, SakugaWords.swift)
 │           ├── Server/ServerConfigView.swift     # Единый список серверов (коды стран, без эмодзи), AddServerSheet, GID 890 Ping, Auto-Failover
 │           ├── Traffic/ (TrafficMonitorView.swift, TrafficConnectionRows.swift, TrafficInspectorSheet.swift, TrafficRouteControls.swift)
 │           ├── Websites/WebsitesManagementView.swift # Стабильный Binding по id + адаптивный LazyVGrid пресетов
 │           └── MainContainerView.swift           # Бесшовный hiddenTitleBar + кастомный Sakuga-сайдбар (SakugaSidebarItem) + SakugaStageContainer + AppUpdateSheetView + ReduceMotion
 └── Tests/VPNGuardAppTests/
-    └── VPNGuardAppTests.swift                # Unit-тесты (AuditStatus, LanAllowValidator, TrafficAggregator, DomainControllers, SakugaSpring, Ed25519, WCAG)
+    └── VPNGuardAppTests.swift                # Unit-тесты (AuditStatus, LanAllowValidator, TrafficAggregator, DomainControllers, SakugaSpring, MenuBarShieldIcon, Ed25519, WCAG)
 ```
 
 ---
