@@ -1,35 +1,16 @@
 """VPNGuard 3.0 core module: routing."""
 
-import sys
 import os
-import socket
-import json
-import subprocess
-import time
-import argparse
 import re
-import shutil
-import secrets
 import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+from typing import Any, Dict, List, Optional, Tuple
 
-from .constants import *
-from .system import *
+from .constants import (
+    AI_PROXY_DOMAINS,
+    DEFAULT_RULES,
+    RU_DIRECT_DOMAINS,
+)
+from .system import get_or_create_api_secret
 
 def compile_domain_rules(rules: Dict[str, Any]) -> List[Tuple[str, str, bool]]:
     """
@@ -146,7 +127,8 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
         {"protocol": "dns", "action": "hijack-dns"}
     ]
 
-    # Reject QUIC (UDP 443)
+    # Reject QUIC (UDP 443) globally before direct app/domain rules so even direct routes fall back to TCP/TLS;
+    # note that non-direct UDP is always fail-closed rejected below (step 7) because Xray upstream is TCP-only.
     if presets.get("blockQuic", True):
         route_rules.append({"port": 443, "network": "udp", "action": "reject"})
 
@@ -161,20 +143,26 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
         if not bp:
             continue
         action = app.get("action", "proxy")
-        outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "block")
         if bp.endswith(".app"):
             escaped = re.escape(bp)
-            regex = f"^{escaped}/.*"
-            route_rules.append({"process_path_regex": [regex], "outbound": outbound})
+            rule_entry: Dict[str, Any] = {"process_path_regex": [f"^{escaped}/.*"]}
         else:
-            route_rules.append({"process_path": [bp], "outbound": outbound})
+            rule_entry = {"process_path": [bp]}
+        if action == "block":
+            rule_entry["action"] = "reject"
+        else:
+            rule_entry["outbound"] = "xray-upstream" if action == "proxy" else "direct"
+        route_rules.append(rule_entry)
 
     # Domain rules (same specificity-sorted order as dns.rules)
     for dom, action, _ in compiled_domains:
-        outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "block")
-        route_rules.append({"domain_suffix": [dom], "outbound": outbound})
+        if action == "block":
+            route_rules.append({"domain_suffix": [dom], "action": "reject"})
+        else:
+            outbound = "xray-upstream" if action == "proxy" else "direct"
+            route_rules.append({"domain_suffix": [dom], "outbound": outbound})
 
-    # Block generic UDP leak
+    # Block generic UDP leak (upstream Xray SOCKS5 is TCP-only)
     route_rules.append({"network": "udp", "action": "reject"})
 
     cfg = {
@@ -241,10 +229,6 @@ def build_singbox_config(rules: Dict[str, Any], relay_ip: Optional[Any] = None) 
             {
                 "type": "direct",
                 "tag": "direct"
-            },
-            {
-                "type": "block",
-                "tag": "block"
             }
         ],
         "route": {
@@ -321,7 +305,7 @@ def explain_routing_target(target: str, rules: Optional[Dict[str, Any]] = None) 
             or (bp.endswith(".app") and raw_target.startswith(bp + "/"))
         ):
             action = app.get("action", "proxy")
-            outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "block")
+            outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "reject")
             matched_app_rules.append({
                 "name": name,
                 "bundlePath": bp,
@@ -365,7 +349,7 @@ def explain_routing_target(target: str, rules: Optional[Dict[str, Any]] = None) 
         for dom, action, is_user in compiled_domains:
             bare = dom.lstrip(".")
             if bare and (norm_host == bare or norm_host.endswith("." + bare)):
-                outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "block")
+                outbound = "xray-upstream" if action == "proxy" else ("direct" if action == "direct" else "reject")
                 dns_server = "reject" if action == "block" else ("dns-direct" if action == "direct" else "dns-remote")
                 matching.append({
                     "domain": dom,

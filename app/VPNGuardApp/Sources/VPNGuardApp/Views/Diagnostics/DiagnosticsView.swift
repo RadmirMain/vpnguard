@@ -16,6 +16,7 @@ public struct DiagnosticsView: View {
         case singbox = "sing-box"
         case xray = "Xray"
         case pf = "PF / Boot"
+        case netwatch = "NetWatch"
         case pfRules = "PF Rules"
         case dns = "DNS (scutil)"
         case utun = "utun99"
@@ -44,6 +45,7 @@ public struct DiagnosticsView: View {
         case .singbox: return snap.logs.singbox
         case .xray: return snap.logs.xray
         case .pf: return snap.logs.pf
+        case .netwatch: return snap.logs.netwatch ?? "(Лог NetWatch недоступен)"
         case .pfRules: return snap.system.pfRules
         case .dns: return snap.system.dns
         case .utun: return snap.system.utun

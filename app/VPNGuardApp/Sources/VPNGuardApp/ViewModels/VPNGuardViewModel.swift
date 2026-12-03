@@ -93,7 +93,7 @@ public final class VPNGuardViewModel: ObservableObject {
     public var hasDiscoveredLanDevices: Bool { lanAllowController.hasDiscoveredOnce }
 
     // Services & Timers
-    private let service = VPNGuardService.shared
+    private let service: VPNGuardService
     private var cancellables: Set<AnyCancellable> = []
     private var nativeProbeCancellable: AnyCancellable?
     private var periodicSyncCancellable: AnyCancellable?
@@ -106,16 +106,36 @@ public final class VPNGuardViewModel: ObservableObject {
     private var stateEpoch: UInt64 = 0
     private var isNetworkSatisfied: Bool = true
     private var wakeGraceUntil: Date? = nil
+    private var isControlCenterVisible: Bool = false
+    private var isPopoverVisible: Bool = false
+    private var lastPeriodicSyncAt: Date = .distantPast
+    private var lastHealthPollAt: Date = .distantPast
 
-    public init() {
+    public var isAnyUIVisible: Bool {
+        isControlCenterVisible || isPopoverVisible
+    }
+
+    public convenience init() {
+        self.init(service: .shared, startBackgroundTasks: true)
+    }
+
+    internal init(service: VPNGuardService, startBackgroundTasks: Bool = true) {
+        self.service = service
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let candidates = [
-            home.appendingPathComponent("Desktop/Business/Кодинг/VPNGuard").path,
-            home.appendingPathComponent("Developer/vpnguard").path
-        ]
+        var candidates: [String] = []
+        if let envRepo = ProcessInfo.processInfo.environment["VPNGUARD_REPO_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envRepo.isEmpty {
+            candidates.append(envRepo)
+        }
+        candidates.append(contentsOf: [
+            home.appendingPathComponent("Developer/vpnguard").path,
+            home.appendingPathComponent("Developer/VPNGuard").path,
+            home.appendingPathComponent("Projects/vpnguard").path,
+            home.appendingPathComponent("vpnguard").path
+        ])
         let defaultRepo = candidates.first(where: {
             FileManager.default.fileExists(atPath: ($0 as NSString).appendingPathComponent("update.sh"))
-        }) ?? candidates[0]
+        }) ?? home.appendingPathComponent("Developer/vpnguard").path
         let storedRepo = UserDefaults.standard.string(forKey: Self.sourceRepoPathKey)
         if let storedRepo, !storedRepo.isEmpty,
            FileManager.default.fileExists(atPath: (storedRepo as NSString).appendingPathComponent("update.sh")) {
@@ -261,26 +281,28 @@ public final class VPNGuardViewModel: ObservableObject {
         checkLaunchAtLoginStatus()
         pauseController.bootstrapFromLocalPauseIfNeeded()
 
-        if let localSecret = service.readLocalApiSecret() {
-            TrafficMonitorService.shared.configure(url: "127.0.0.1:9090", secret: localSecret)
-        }
-
-        Task { [weak self] in
-            guard let self else { return }
-            await self.refreshStatus(fast: true)
-            async let rulesTask: () = self.loadRules()
-            async let serversTask: () = self.loadServers()
-            async let lanTask: () = self.loadLanAllowStatus()
-            async let healthTask: () = self.runTunnelHealthCheck(allowFailover: false)
-            async let updateTask: () = GitHubReleaseUpdater.shared.checkIfDailyDue()
-            _ = await (rulesTask, serversTask, lanTask, healthTask, updateTask)
-            if self.isProtectionActive {
-                self.scheduleBackgroundExitIPResolution()
+        if startBackgroundTasks {
+            if let localSecret = service.readLocalApiSecret() {
+                TrafficMonitorService.shared.configure(url: "127.0.0.1:9090", secret: localSecret)
             }
+
+            Task { [weak self] in
+                guard let self else { return }
+                await self.refreshStatus(fast: true)
+                async let rulesTask: () = self.loadRules()
+                async let serversTask: () = self.loadServers()
+                async let lanTask: () = self.loadLanAllowStatus()
+                async let healthTask: () = self.runTunnelHealthCheck(allowFailover: false)
+                async let updateTask: () = GitHubReleaseUpdater.shared.checkIfDailyDue()
+                _ = await (rulesTask, serversTask, lanTask, healthTask, updateTask)
+                if self.isProtectionActive {
+                    self.scheduleBackgroundExitIPResolution()
+                }
+            }
+            startTimers()
+            startNetworkMonitor()
+            pauseController.startWorkspaceObservers()
         }
-        startTimers()
-        startNetworkMonitor()
-        pauseController.startWorkspaceObservers()
     }
 
     deinit {
@@ -293,56 +315,97 @@ public final class VPNGuardViewModel: ObservableObject {
         pathMonitor?.cancel()
     }
 
-    // MARK: - Hybrid Status Polling (Zero external HTTP spam)
+    // MARK: - Hybrid Status Polling (Visibility-Aware, Zero Background Spam)
+    public func setControlCenterVisible(_ visible: Bool) {
+        let wasVisible = isAnyUIVisible
+        isControlCenterVisible = visible
+        handleUIVisibilityTransition(wasVisible: wasVisible, isNowVisible: isAnyUIVisible)
+    }
+
+    public func setPopoverVisible(_ visible: Bool) {
+        let wasVisible = isAnyUIVisible
+        isPopoverVisible = visible
+        handleUIVisibilityTransition(wasVisible: wasVisible, isNowVisible: isAnyUIVisible)
+    }
+
+    private func handleUIVisibilityTransition(wasVisible: Bool, isNowVisible: Bool) {
+        guard !wasVisible && isNowVisible else { return }
+        guard !isTogglingPower, !isTogglingPause else { return }
+        if Date().timeIntervalSince(lastPeriodicSyncAt) >= 10.0 {
+            scheduleStatusRefresh(fast: true)
+        }
+    }
+
+    private func reconcileUtunPresence(_ utunUp: Bool) {
+        if !utunUp && isProtectionActive && !isTogglingPower && !isTogglingPause {
+            stateEpoch &+= 1
+            exitIpTask?.cancel()
+            protectionState = .tunnelRecovering
+            serverFailoverController.resetHealthIndicators()
+            scheduleStatusRefresh(fast: true)
+        } else if utunUp && !isProtectionActive && !isTogglingPower && !isTogglingPause {
+            scheduleStatusRefresh(fast: true)
+        }
+    }
+
     public func startTimers() {
         nativeProbeCancellable?.cancel()
         periodicSyncCancellable?.cancel()
         healthProbeCancellable?.cancel()
 
-        nativeProbeCancellable = Timer.publish(every: 2.5, on: .main, in: .common)
+        // NWPathMonitor handles immediate utun99/interface transitions; keep only a low-rate fallback check
+        nativeProbeCancellable = Timer.publish(every: 15.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self else { return }
+                guard self.isAnyUIVisible || self.isTunnelRecovering || self.isProtectionActive else { return }
                 let utunUp = self.service.isUtunInterfaceUp(name: "utun99")
-                if !utunUp && self.isProtectionActive && !self.isTogglingPower && !self.isTogglingPause {
-                    self.stateEpoch &+= 1
-                    self.exitIpTask?.cancel()
-                    self.protectionState = .tunnelRecovering
-                    self.serverFailoverController.resetHealthIndicators()
-                    self.scheduleStatusRefresh(fast: true)
-                } else if utunUp && !self.isProtectionActive && !self.isTogglingPower && !self.isTogglingPause {
-                    self.scheduleStatusRefresh(fast: true)
-                }
+                self.reconcileUtunPresence(utunUp)
             }
 
         periodicSyncCancellable = Timer.publish(every: 45.0, on: .main, in: .common)
             .autoconnect()
-            .sink { [weak self] _ in
+            .sink { [weak self] now in
                 guard let self, !self.isTogglingPower, !self.isTogglingPause else { return }
+                let minInterval: TimeInterval = self.isAnyUIVisible ? 44.0 : 180.0
+                guard now.timeIntervalSince(self.lastPeriodicSyncAt) >= minInterval else { return }
+                if !self.isAnyUIVisible && !self.isKillSwitchArmed && !self.isPauseActive {
+                    return
+                }
                 self.scheduleStatusRefresh(fast: true)
             }
 
-        healthProbeCancellable = Timer.publish(every: 25.0, on: .main, in: .common)
+        healthProbeCancellable = Timer.publish(every: 30.0, on: .main, in: .common)
             .autoconnect()
-            .sink { [weak self] _ in
+            .sink { [weak self] now in
+                guard let self else { return }
+                if !self.isAnyUIVisible {
+                    // When all windows/popovers are closed, run HTTPS probe only if background auto-failover can act
+                    guard self.autoFailoverEnabled && self.servers.count > 1 && self.isProtectionActive else {
+                        return
+                    }
+                    guard now.timeIntervalSince(self.lastHealthPollAt) >= 90.0 else { return }
+                }
+                self.lastHealthPollAt = now
                 Task { [weak self] in
                     await self?.runTunnelHealthCheck(allowFailover: true)
                 }
             }
     }
 
-    // MARK: - NWPathMonitor for UI Network-Switch State Refresh
+    // MARK: - NWPathMonitor for UI Network-Switch & utun99 State Refresh
     private func startNetworkMonitor() {
         let monitor = NWPathMonitor()
         self.pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
+            let utun99Present = path.availableInterfaces.contains { $0.name == "utun99" }
             let interfaces = path.availableInterfaces
                 .filter { !$0.name.hasPrefix("utun") }
                 .map { "\($0.name):\($0.type)" }
                 .sorted()
                 .joined(separator: ",")
             let gateways = path.gateways.map(\.debugDescription).sorted().joined(separator: ",")
-            let signature = "\(path.status)|\(interfaces)|\(gateways)"
+            let signature = "\(path.status)|\(interfaces)|\(gateways)|utun99=\(utun99Present)"
             let satisfied = (path.status == .satisfied)
 
             Task { @MainActor [weak self] in
@@ -354,6 +417,9 @@ public final class VPNGuardViewModel: ObservableObject {
                 }
                 guard signature != self.lastPathSignature else { return }
                 self.lastPathSignature = signature
+
+                // React immediately to utun99 drop or recovery without polling getifaddrs every 2.5s
+                self.reconcileUtunPresence(utun99Present || self.service.isUtunInterfaceUp(name: "utun99"))
 
                 guard satisfied else { return }
                 self.networkChangeTask?.cancel()
@@ -398,6 +464,9 @@ public final class VPNGuardViewModel: ObservableObject {
                newStatus.isProtectionOn, let prevIp = self.status.exitIp {
                 self.status = SystemStatus(
                     isProtectionOn: newStatus.isProtectionOn,
+                    pfActive: newStatus.pfActive,
+                    utunActive: newStatus.utunActive,
+                    coresAlive: newStatus.coresAlive,
                     pfEnabled: newStatus.pfEnabled,
                     pfRulesCount: newStatus.pfRulesCount,
                     pfBlockedPackets: newStatus.pfBlockedPackets,
@@ -416,7 +485,8 @@ public final class VPNGuardViewModel: ObservableObject {
                     clashApiUrl: newStatus.clashApiUrl,
                     clashApiSecret: newStatus.clashApiSecret,
                     pauseUntil: newStatus.pauseUntil,
-                    netwatchActive: newStatus.netwatchActive
+                    netwatchActive: newStatus.netwatchActive,
+                    captivePauseActive: newStatus.captivePauseActive
                 )
             } else {
                 self.status = newStatus
@@ -427,11 +497,14 @@ public final class VPNGuardViewModel: ObservableObject {
                 activePauseEnd = nil
             } else if let ts = newStatus.pauseUntil, ts > Date().timeIntervalSince1970 {
                 activePauseEnd = Date(timeIntervalSince1970: ts)
-            } else if let localEnd = service.readLocalPauseUntil() {
+            } else if newStatus.captivePauseActive != false, let localEnd = service.readLocalPauseUntil() {
                 activePauseEnd = localEnd
             } else {
                 activePauseEnd = nil
             }
+
+            let isCaptivePaused = !newStatus.isProtectionOn
+                && (activePauseEnd != nil || newStatus.captivePauseActive == true)
 
             if newStatus.isProtectionOn {
                 if let resolvedIp = self.status.exitIp, !resolvedIp.isEmpty {
@@ -441,7 +514,7 @@ public final class VPNGuardViewModel: ObservableObject {
                 } else {
                     self.protectionState = .on(exitIP: .failed)
                 }
-            } else if activePauseEnd != nil {
+            } else if isCaptivePaused {
                 self.protectionState = .off
             } else if newStatus.pfEnabled && newStatus.pfRulesCount > 0 {
                 self.protectionState = .tunnelRecovering
@@ -450,20 +523,20 @@ public final class VPNGuardViewModel: ObservableObject {
             }
 
             self.statusError = nil
+            self.lastPeriodicSyncAt = Date()
             pauseController.setPauseEndDate(activePauseEnd)
             TrafficMonitorService.shared.configure(url: newStatus.clashApiUrl, secret: newStatus.clashApiSecret)
         } catch {
             guard epoch == stateEpoch, !Task.isCancelled else { return }
+            // Preserve previous protectionState on transient CLI/lock errors instead of falsely showing .off.
             self.statusError = error.localizedDescription
-            if !self.isTogglingPower {
-                self.protectionState = .off
-            }
         }
     }
 
     // MARK: - Power Toggle (Two-Phase Activation + stateEpoch)
     public func toggleProtection(force: Bool = false) async {
         guard !isTogglingPower else { return }
+        let previousState = protectionState
         let targetState = force ? true : !isKillSwitchArmed
         stateEpoch &+= 1
         let opEpoch = stateEpoch
@@ -478,26 +551,41 @@ public final class VPNGuardViewModel: ObservableObject {
                 guard opEpoch == stateEpoch else { return }
                 pauseController.setPauseEndDate(nil)
                 await refreshStatus(fast: true, expectedEpoch: opEpoch)
-                if !isProtectionActive {
-                    protectionState = .on(exitIP: .loading)
+                guard opEpoch == stateEpoch else { return }
+                if isTogglingPower {
+                    // Fallback if fetchStatus transiently failed right after a successful turnOn()
+                    protectionState = service.isUtunInterfaceUp(name: "utun99")
+                        ? .on(exitIP: .loading)
+                        : .tunnelRecovering
                 }
-                showToast("Защита VPNGuard активирована", isError: false)
-                scheduleBackgroundExitIPResolution()
+                if isProtectionActive {
+                    showToast("Защита VPNGuard активирована", isError: false)
+                    scheduleBackgroundExitIPResolution()
+                } else if isTunnelRecovering {
+                    showToast("PF Kill-Switch включён, туннель запускается…", isError: true)
+                } else {
+                    showToast("Не удалось подтвердить запуск туннеля", isError: true)
+                }
             } else {
                 showToast("Отключение защиты...", isError: false)
                 try await service.turnOff()
                 guard opEpoch == stateEpoch else { return }
                 pauseController.setPauseEndDate(nil)
                 await refreshStatus(fast: true, expectedEpoch: opEpoch)
+                guard opEpoch == stateEpoch else { return }
                 if isTogglingPower {
                     protectionState = .off
                 }
-                showToast("Защита отключена", isError: false)
+                if !isKillSwitchArmed {
+                    showToast("Защита отключена", isError: false)
+                } else {
+                    showToast("Не удалось подтвердить отключение защиты", isError: true)
+                }
             }
         } catch {
             guard opEpoch == stateEpoch else { return }
             showToast(error.localizedDescription, isError: true)
-            protectionState = .off
+            protectionState = previousState
             await refreshStatus(fast: true, expectedEpoch: opEpoch)
         }
     }
@@ -611,7 +699,8 @@ public final class VPNGuardViewModel: ObservableObject {
         await lanAllowController.setEnabled(enabled)
     }
 
-    public func addLanAllowHost(ip: String, label: String) async {
+    @discardableResult
+    public func addLanAllowHost(ip: String, label: String) async -> Bool {
         await lanAllowController.addHost(ip: ip, label: label)
     }
 
@@ -744,11 +833,15 @@ public final class VPNGuardViewModel: ObservableObject {
     }
 
     public func setLaunchAtLogin(_ enabled: Bool) {
-        self.launchAtLogin = LaunchAtLoginManager.shared.setEnabled(enabled)
-        if enabled {
-            showToast(self.launchAtLogin ? "Автозапуск при входе включен" : "Не удалось создать LaunchAgent", isError: !self.launchAtLogin)
-        } else {
-            showToast("Автозапуск при входе выключен")
+        do {
+            self.launchAtLogin = try LaunchAtLoginManager.shared.updateEnabled(enabled)
+            showToast(
+                enabled ? "Автозапуск при входе включен" : "Автозапуск при входе выключен",
+                isError: false
+            )
+        } catch {
+            self.launchAtLogin = LaunchAtLoginManager.shared.isEnabled()
+            showToast("Не удалось обновить LaunchAgent: \(error.localizedDescription)", isError: true)
         }
     }
 

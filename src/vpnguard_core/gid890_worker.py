@@ -1,37 +1,23 @@
 """VPNGuard 3.0 core module: gid890_worker."""
 
-import sys
-import os
-import socket
-import json
-import subprocess
-import time
-import argparse
-import re
-import shutil
-import secrets
-import urllib.parse
-import uuid
-import copy
+import errno
 import ipaddress
-import grp
+import json
+import os
 import pwd
-import struct
-import tempfile
-import fcntl
+import re
+import secrets
 import select
 import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
+import socket
+import struct
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .constants import *
-from .system import *
 from . import system as _vg_system
-import errno
 
 def resolve_host_ipv4(host: str) -> List[str]:
     """Resolve host to unique IPv4 addresses. Returns [] on failure (never returns raw hostname)."""
@@ -250,10 +236,19 @@ def _direct_udp_dns_lookup(
                 except OSError:
                     pass
             sock.sendto(query, (dns_ip, 53))
-            resp, _ = sock.recvfrom(2048)
-            ips = _parse_dns_a_response(resp, tx_id)
-            if ips:
-                return ips
+            deadline = time.monotonic() + max(0.05, float(timeout))
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                resp, sender = sock.recvfrom(2048)
+                if not sender or sender[0] != dns_ip:
+                    continue
+                ips = _parse_dns_a_response(resp, tx_id)
+                if ips:
+                    return ips
+                break
         except Exception:
             continue
         finally:

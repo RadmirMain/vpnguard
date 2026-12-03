@@ -9,9 +9,16 @@ public final class AppIconCache: @unchecked Sendable {
     private let lock = NSLock()
     private var existsCache: [String: (exists: Bool, checkedAt: Date)] = [:]
     private let existsTTL: TimeInterval = 10.0
+    internal static let maxExistsEntries: Int = 512
 
     private init() {
         iconCache.countLimit = 256
+    }
+
+    internal var cachedExistsCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return existsCache.count
     }
 
     public func exists(_ path: String) -> Bool {
@@ -28,6 +35,12 @@ public final class AppIconCache: @unchecked Sendable {
 
         let found = FileManager.default.fileExists(atPath: trimmed)
         lock.lock()
+        if existsCache[trimmed] == nil && existsCache.count >= Self.maxExistsEntries {
+            existsCache = existsCache.filter { now.timeIntervalSince($0.value.checkedAt) < existsTTL }
+            if existsCache.count >= Self.maxExistsEntries {
+                existsCache.removeAll(keepingCapacity: true)
+            }
+        }
         existsCache[trimmed] = (found, now)
         lock.unlock()
         return found
@@ -370,14 +383,16 @@ public struct VGEmptyStateView: View {
 
 public struct VGLoadingStateView: View {
     let message: String
+    let paused: Bool
 
-    public init(_ message: String) {
+    public init(_ message: String, paused: Bool = false) {
         self.message = message
+        self.paused = paused
     }
 
     public var body: some View {
         VStack(spacing: VGTokens.Spacing.gridGap) {
-            SakugaProgress(label: message)
+            SakugaProgress(label: message, paused: paused)
                 .frame(maxWidth: 260)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

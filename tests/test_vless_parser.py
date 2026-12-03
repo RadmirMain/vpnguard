@@ -430,6 +430,99 @@ class TestVlessParser(unittest.TestCase):
             vpnguard.parse_xray_server_json({"outbounds": [chained]})
         self.assertIn("dialerProxy", str(ctx_dialer.exception))
 
+    def test_phase4b_port_bounds_allow_insecure_warning_dns_sender_and_nofollow(self):
+        """Verify Phase 4B hardening: port 1..65535, allowInsecure warning, DNS sender check, O_NOFOLLOW lock, cmd_watch >=0.5s."""
+        import argparse
+        import contextlib
+        import io
+        import struct
+        from unittest import mock
+        from vpnguard_core import gid890_worker as vg_gid890, sandbox as vg_sandbox
+
+        base_out = {
+            "protocol": "trojan",
+            "settings": {"servers": [{"address": "203.0.113.10", "port": 443, "password": "secret"}]},
+            "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"allowInsecure": True, "serverName": "example.com"}},
+        }
+        for bad_port in (0, -1, 65536, 70000, True, "not-a-port"):
+            bad = json.loads(json.dumps(base_out))
+            bad["settings"]["servers"][0]["port"] = bad_port
+            with self.assertRaises(ValueError):
+                vpnguard.parse_xray_server_json({"outbounds": [bad]})
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            prof_json = vpnguard.parse_xray_server_json({"outbounds": [base_out]}, default_name="Trojan Insecure")
+            prof_uri = vpnguard.parse_vless_uri(
+                "vless://a3b98c76-2f1d-4e5a-8b9c-123456789abc@203.0.113.11:443?security=tls&allowInsecure=1&sni=example.com#URI-Insecure"
+            )
+        self.assertTrue(prof_json["allowInsecure"])
+        self.assertEqual(prof_json["protocol"], "trojan")
+        self.assertTrue(prof_uri["allowInsecure"])
+        self.assertIn("allowInsecure", err_buf.getvalue())
+
+        # Direct UDP DNS lookup must ignore spoofed sender IP and accept expected dns_server response
+        captured_tx = {}
+
+        class FakeUdpSock:
+            def __init__(self, *args, **kwargs):
+                self._step = 0
+
+            def settimeout(self, _t):
+                pass
+
+            def setsockopt(self, *args, **kwargs):
+                pass
+
+            def sendto(self, data, addr):
+                captured_tx["id"] = struct.unpack("!H", data[:2])[0]
+                captured_tx["dns"] = addr[0]
+
+            def recvfrom(self, _bufsize):
+                self._step += 1
+                tx = captured_tx["id"]
+                qname = b"\x07example\x03com\x00"
+                question = qname + struct.pack("!HH", 1, 1)
+                if self._step == 1:
+                    spoof_ans = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4) + b"\xc6\x33\x64\x63"  # 198.51.100.99
+                    pkt = struct.pack("!HHHHHH", tx, 0x8180, 1, 1, 0, 0) + question + spoof_ans
+                    return pkt, ("192.0.2.250", 53)
+                real_ans = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4) + b"\xcb\x00\x71\x0a"  # 203.0.113.10
+                pkt = struct.pack("!HHHHHH", tx, 0x8180, 1, 1, 0, 0) + question + real_ans
+                return pkt, (captured_tx["dns"], 53)
+
+            def close(self):
+                pass
+
+        with mock.patch("socket.socket", side_effect=FakeUdpSock):
+            ips = vg_gid890._direct_udp_dns_lookup("example.com", None, dns_servers=("1.1.1.1",), timeout=1.0)
+        self.assertEqual(ips, ["203.0.113.10"])
+
+        # acquire_state_lock must refuse symlink lock path via O_NOFOLLOW
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_target = os.path.join(tmpdir, "real.lock")
+            with open(real_target, "w", encoding="utf-8") as f:
+                f.write("")
+            symlink_lock = os.path.join(tmpdir, "symlink.lock")
+            os.symlink(real_target, symlink_lock)
+            with self.assertRaises(OSError):
+                with vpnguard.acquire_state_lock(timeout=1.0, lock_path=symlink_lock):
+                    pass
+
+        # cmd_watch clamps interval < 0.5 to 0.5
+        slept = []
+
+        def fake_sleep(sec):
+            slept.append(sec)
+            raise KeyboardInterrupt()
+
+        with mock.patch.object(vg_sandbox, "check_port_listening", return_value=True), \
+             mock.patch("time.sleep", side_effect=fake_sleep), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = vg_sandbox.cmd_watch(argparse.Namespace(interval=0))
+        self.assertEqual(rc, 0)
+        self.assertEqual(slept, [0.5])
+
 
 if __name__ == "__main__":
     unittest.main()

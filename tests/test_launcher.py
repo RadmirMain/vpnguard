@@ -13,6 +13,8 @@ HELPER_BIN = "/usr/local/bin/vpnguard-exec" if os.path.exists("/usr/local/bin/vp
 
 class TestLauncher(unittest.TestCase):
     def setUp(self):
+        if not os.path.exists(HELPER_BIN) and os.environ.get("VPNGUARD_REQUIRE_LIVE") != "1":
+            self.skipTest(f"Live setuid helper not installed ({HELPER_BIN})")
         self.assertTrue(os.path.exists(HELPER_BIN), f"Helper binary not found: {HELPER_BIN}")
 
     def test_environment_injection(self):

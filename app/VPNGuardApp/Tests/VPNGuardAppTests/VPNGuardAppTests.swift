@@ -118,16 +118,27 @@ final class VPNGuardAppTests: XCTestCase {
     }
 
     func testDiagnosticsSnapshotDecoding() throws {
-        let json = """
+        let jsonWithoutNetwatch = """
         {
           "generatedAt": "2026-11-25T18:00:00Z",
           "logs": { "singbox": "ok", "xray": "ok", "pf": "ok" },
           "system": { "pfRules": "pass", "dns": "nameserver", "utun": "utun99" }
         }
         """
-        let snap = try JSONDecoder().decode(DiagnosticsLogsSnapshot.self, from: Data(json.utf8))
-        XCTAssertEqual(snap.logs.singbox, "ok")
-        XCTAssertEqual(snap.system.utun, "utun99")
+        let snapLegacy = try JSONDecoder().decode(DiagnosticsLogsSnapshot.self, from: Data(jsonWithoutNetwatch.utf8))
+        XCTAssertEqual(snapLegacy.logs.singbox, "ok")
+        XCTAssertNil(snapLegacy.logs.netwatch)
+        XCTAssertEqual(snapLegacy.system.utun, "utun99")
+
+        let jsonWithNetwatch = """
+        {
+          "generatedAt": "2026-11-25T18:05:00Z",
+          "logs": { "singbox": "ok", "xray": "ok", "pf": "ok", "netwatch": "netwatch started" },
+          "system": { "pfRules": "pass", "dns": "nameserver", "utun": "utun99" }
+        }
+        """
+        let snap = try JSONDecoder().decode(DiagnosticsLogsSnapshot.self, from: Data(jsonWithNetwatch.utf8))
+        XCTAssertEqual(snap.logs.netwatch, "netwatch started")
     }
 
     func testServerPingAndUpdateCheckDecoding() throws {
@@ -183,6 +194,15 @@ final class VPNGuardAppTests: XCTestCase {
         XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.0.0", "3.0.0"), 0)
         XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.0.10", "3.0.2"), 1)
         XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("2.9.9", "3.0.0"), -1)
+
+        // Pre-release SemVer 2.0.0 precedence: 3.1.0-beta.1 < 3.1.0
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.1.0-beta.1", "3.1.0"), -1)
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.1.0", "3.1.0-beta.1"), 1)
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.1.0-alpha.1", "3.1.0-beta.1"), -1)
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.1.0-beta.2", "3.1.0-beta.10"), -1)
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.1.0-alpha", "3.1.0-alpha.1"), -1)
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("3.1.0-beta.1", "3.0.9"), 1)
+        XCTAssertEqual(GitHubReleaseUpdater.compareSemanticVersions("v3.1.0+build.42", "3.1.0"), 0)
 
         let json = """
         {
@@ -454,31 +474,64 @@ final class VPNGuardAppTests: XCTestCase {
     }
 
     func testSystemStatusDecodesNetwatchActivePresentAndAbsent() throws {
+        // Must use standard JSONDecoder() (.useDefaultKeys) identical to VPNGuardService
+        let decoder = JSONDecoder()
+
         let basePayload = """
         {
-          "is_protection_on": true,
-          "pf_enabled": true,
-          "pf_rules_count": 12,
-          "pf_blocked_packets": 0,
-          "xray_running": {"running": true, "pid": 100, "gid": 889, "user": "_vpnguard_proxy"},
-          "singbox_running": {"running": true, "pid": 101, "gid": 890, "user": "root"},
-          "utun_interface": "utun99"
+          "isProtectionOn": true,
+          "pfActive": true,
+          "utunActive": true,
+          "coresAlive": true,
+          "pfEnabled": true,
+          "pfRulesCount": 12,
+          "pfBlockedPackets": 0,
+          "xrayRunning": {"running": true, "pid": 100, "gid": "889", "user": "_vpnguard_proxy"},
+          "singboxRunning": {"running": true, "pid": 101, "gid": 890, "user": "root"},
+          "utunInterface": "utun99"
         """
 
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-
-        let withTrue = (basePayload + ", \"netwatch_active\": true }").data(using: .utf8)!
+        let withTrue = (basePayload + ", \"netwatchActive\": true, \"captivePauseActive\": false }").data(using: .utf8)!
         let decodedTrue = try decoder.decode(SystemStatus.self, from: withTrue)
         XCTAssertEqual(decodedTrue.netwatchActive, true)
+        XCTAssertEqual(decodedTrue.captivePauseActive, false)
+        XCTAssertEqual(decodedTrue.pfActive, true)
+        XCTAssertEqual(decodedTrue.utunActive, true)
+        XCTAssertEqual(decodedTrue.coresAlive, true)
 
-        let withFalse = (basePayload + ", \"netwatch_active\": false }").data(using: .utf8)!
+        let withFalse = (basePayload + ", \"netwatchActive\": false, \"captivePauseActive\": true }").data(using: .utf8)!
         let decodedFalse = try decoder.decode(SystemStatus.self, from: withFalse)
         XCTAssertEqual(decodedFalse.netwatchActive, false)
+        XCTAssertEqual(decodedFalse.captivePauseActive, true)
 
         let withoutField = (basePayload + " }").data(using: .utf8)!
         let decodedAbsent = try decoder.decode(SystemStatus.self, from: withoutField)
         XCTAssertNil(decodedAbsent.netwatchActive)
+        XCTAssertNil(decodedAbsent.captivePauseActive)
+
+        // Transitional CLI/App skew fallback: legacy snake_case keys decode cleanly too
+        let legacySkew = """
+        {
+          "isProtectionOn": false,
+          "pf_active": true,
+          "utun_active": false,
+          "cores_alive": false,
+          "netwatch_active": true,
+          "captive_pause_active": true,
+          "pfEnabled": true,
+          "pfRulesCount": 5,
+          "pfBlockedPackets": 0,
+          "xrayRunning": {"running": false, "pid": null, "gid": null, "user": null},
+          "singboxRunning": {"running": false, "pid": null, "gid": null, "user": null},
+          "utunInterface": null
+        }
+        """.data(using: .utf8)!
+        let decodedSkew = try decoder.decode(SystemStatus.self, from: legacySkew)
+        XCTAssertEqual(decodedSkew.netwatchActive, true)
+        XCTAssertEqual(decodedSkew.captivePauseActive, true)
+        XCTAssertEqual(decodedSkew.pfActive, true)
+        XCTAssertEqual(decodedSkew.utunActive, false)
+        XCTAssertEqual(decodedSkew.coresAlive, false)
     }
 
     @MainActor
@@ -780,5 +833,588 @@ final class VPNGuardAppTests: XCTestCase {
 
         // Connecting frames 0 and 2 must differ as the halves close together
         XCTAssertNotEqual(frame0Pixels, frame2Pixels)
+
+        // Cached NSImage instances must be returned by identity per normalized state
+        XCTAssertTrue(MenuBarShieldIcon.render(state: .connected) === connected)
+        XCTAssertTrue(MenuBarShieldIcon.render(state: .disconnected) === disconnected)
+        XCTAssertTrue(MenuBarShieldIcon.render(state: .connecting(frame: 99)) === connecting2)
+        XCTAssertTrue(MenuBarShieldIcon.render(state: .connecting(frame: -3)) === connecting0)
+    }
+
+    // MARK: - Phase 3 Contract, Concurrency, and Release Safety Tests
+
+    func testPythonCmdStatusJsonContractDecodesInSwiftSystemStatus() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let srcPath = repoRoot.appendingPathComponent("src").path
+
+        let pyScript = """
+        import argparse, contextlib, io, json, sys
+        from unittest import mock
+        sys.path.insert(0, sys.argv[1])
+        import vpnguard
+        from vpnguard_core import diagnostics as vg_diag
+
+        mode = sys.argv[2]
+        buf = io.StringIO()
+        if mode == "active":
+            pf = {"enabled": True, "anchor_loaded": True, "rules_count": 14, "blocked_packets": 7}
+            xr = {"running": True, "pid": 201, "group": "889", "user": "_vpnguard_proxy"}
+            sb = {"running": True, "pid": 202, "gid": 890, "user": "root"}
+            ut = {"active": True, "interface": "utun99"}
+            nw = {"running": True, "pid": 203}
+            p_until = None
+            p_tok = None
+        else:
+            # Expired pauseUntil, surviving pause_token, captive PF anchor still loaded
+            pf = {"enabled": True, "anchor_loaded": True, "rules_count": 5, "blocked_packets": 0}
+            xr = {"running": False, "pid": None, "group": None, "user": None}
+            sb = {"running": False, "pid": None, "gid": None, "user": None}
+            ut = {"active": False, "interface": None}
+            nw = {"running": False, "pid": None}
+            p_until = 1000.0
+            p_tok = "stale-pause-token"
+
+        with mock.patch.object(vg_diag, "get_pf_status", return_value=pf), \
+             mock.patch.object(vg_diag, "get_xray_process_status", return_value=xr), \
+             mock.patch.object(vg_diag, "get_singbox_process_status", return_value=sb), \
+             mock.patch.object(vg_diag, "get_utun_status", return_value=ut), \
+             mock.patch.object(vg_diag, "get_netwatch_process_status", return_value=nw), \
+             mock.patch.object(vg_diag, "get_active_relay_ip", return_value="203.0.113.10"), \
+             mock.patch.object(vg_diag, "detect_conflicting_vpn_tunnels", return_value=[]), \
+             mock.patch.object(vg_diag, "detect_foreign_system_proxies", return_value=[]), \
+             mock.patch.object(vg_diag, "detect_foreign_dns_resolvers", return_value=([], [])), \
+             mock.patch.object(vg_diag, "_read_pause_until", return_value=p_until), \
+             mock.patch.object(vg_diag, "_read_pause_token", return_value=p_tok), \
+             mock.patch("os.path.exists", return_value=False), \
+             contextlib.redirect_stdout(buf):
+            vpnguard.cmd_status(argparse.Namespace(json=True, fast=True))
+        print(buf.getvalue(), end="")
+        """
+
+        let pyExec = CLIExecutor(executablePath: "/usr/bin/python3", argumentsPrefix: ["-EsB", "-c", pyScript, srcPath])
+
+        let activeOut = await pyExec.execute(arguments: ["active"], timeout: 10.0)
+        XCTAssertEqual(activeOut.exitCode, 0, activeOut.stderr)
+        let activeStatus = try JSONDecoder().decode(SystemStatus.self, from: Data(activeOut.stdout.utf8))
+        XCTAssertTrue(activeStatus.isProtectionOn)
+        XCTAssertEqual(activeStatus.pfActive, true)
+        XCTAssertEqual(activeStatus.utunActive, true)
+        XCTAssertEqual(activeStatus.coresAlive, true)
+        XCTAssertEqual(activeStatus.netwatchActive, true)
+        XCTAssertEqual(activeStatus.captivePauseActive, false)
+
+        let pausedOut = await pyExec.execute(arguments: ["expired_pause_with_token"], timeout: 10.0)
+        XCTAssertEqual(pausedOut.exitCode, 0, pausedOut.stderr)
+        let pausedStatus = try JSONDecoder().decode(SystemStatus.self, from: Data(pausedOut.stdout.utf8))
+        XCTAssertFalse(pausedStatus.isProtectionOn)
+        XCTAssertNil(pausedStatus.pauseUntil)
+        XCTAssertEqual(pausedStatus.netwatchActive, false)
+        XCTAssertEqual(pausedStatus.captivePauseActive, true)
+
+        // Verify VPNGuardViewModel maps expired pauseUntil + surviving pause_token to .off (NOT .tunnelRecovering)
+        let mockCli = ClosureCLIExecutor { args, _, _ in
+            if args.first == "status" {
+                return CLIResult(exitCode: 1, stdout: pausedOut.stdout, stderr: "")
+            }
+            return CLIResult(exitCode: 0, stdout: "", stderr: "")
+        }
+        let vm = await MainActor.run {
+            VPNGuardViewModel(service: VPNGuardService(executor: mockCli), startBackgroundTasks: false)
+        }
+        await vm.refreshStatus(fast: true)
+        await MainActor.run {
+            XCTAssertEqual(vm.protectionState, .off)
+            XCTAssertFalse(vm.isTunnelRecovering)
+            XCTAssertEqual(vm.status.captivePauseActive, true)
+        }
+    }
+
+    @MainActor
+    func testRulesStoreApplyChangesUsesSnapshotWhenEditedMidFlight() async {
+        let gate = AsyncGate()
+        let appliedPayloads = LockedValue<[UserRules]>([])
+
+        let mockCli = ClosureCLIExecutor { args, stdinData, _ in
+            if args == ["rules", "apply", "--stdin"] {
+                if let stdinData, let decoded = try? JSONDecoder().decode(UserRules.self, from: stdinData) {
+                    appliedPayloads.value = appliedPayloads.value + [decoded]
+                }
+                await gate.wait()
+                return CLIResult(exitCode: 0, stdout: "ok", stderr: "")
+            }
+            return CLIResult(exitCode: 0, stdout: "{}", stderr: "")
+        }
+
+        let store = RulesStore(
+            service: VPNGuardService(executor: mockCli),
+            onToast: { _, _ in },
+            onRefreshStatus: {}
+        )
+        store.addDomain(input: "claude.ai", action: .proxy)
+        let initialSnapshot = store.rules
+        XCTAssertTrue(store.hasUnappliedChanges)
+
+        let applyTask = Task {
+            await store.applyChanges()
+        }
+        await gate.waitUntilArrived()
+
+        // User adds another domain while rules apply --stdin is still running
+        store.addDomain(input: "midflight.example.com", action: .direct)
+        XCTAssertEqual(store.rules.domains.count, 2)
+
+        await gate.open()
+        await applyTask.value
+
+        XCTAssertEqual(appliedPayloads.value.count, 1)
+        XCTAssertEqual(appliedPayloads.value.first, initialSnapshot)
+        XCTAssertEqual(store.lastAppliedRules, initialSnapshot)
+        XCTAssertTrue(store.hasUnappliedChanges, "Mid-flight edits must remain marked as unapplied")
+
+        // Second apply without mid-flight edits marks everything clean
+        let secondSnapshot = store.rules
+        await store.applyChanges()
+        XCTAssertEqual(store.lastAppliedRules, secondSnapshot)
+        XCTAssertFalse(store.hasUnappliedChanges)
+    }
+
+    @MainActor
+    func testServerFailoverControllerActivateServerReentrancyGuard() async {
+        let gate = AsyncGate()
+        let tracker = LockedCounter()
+
+        let mockCli = ClosureCLIExecutor { args, _, _ in
+            if args == ["server", "activate", "--stdin"] {
+                tracker.increment()
+                await gate.wait()
+                return CLIResult(exitCode: 0, stdout: "ok", stderr: "")
+            }
+            if args == ["server", "list", "--json"] {
+                return CLIResult(exitCode: 0, stdout: "[]", stderr: "")
+            }
+            return CLIResult(exitCode: 0, stdout: "", stderr: "")
+        }
+
+        var epoch: UInt64 = 0
+        let ctrl = ServerFailoverController(
+            service: VPNGuardService(executor: mockCli),
+            onToast: { _, _ in },
+            onAdvanceEpoch: {
+                epoch &+= 1
+                return epoch
+            },
+            onCurrentEpoch: { epoch },
+            onRefreshStatus: { _, _ in },
+            onReloadRules: {},
+            onNeedEnvSnapshot: {
+                ServerFailoverController.EnvSnapshot(
+                    isProtectionActive: true,
+                    isTogglingPower: false,
+                    isTogglingPause: false,
+                    isUpdatingApp: false,
+                    isNetworkSatisfied: true,
+                    wakeGraceUntil: nil,
+                    statusActiveServerId: nil
+                )
+            }
+        )
+
+        let firstTask = Task { await ctrl.activateServer(id: "srv-1") }
+        await gate.waitUntilArrived()
+        XCTAssertEqual(ctrl.activatingServerId, "srv-1")
+        XCTAssertEqual(epoch, 1)
+
+        // Concurrent call (e.g. context menu + auto-failover) must be rejected without clobbering state or epoch
+        let secondResult = await ctrl.activateServer(id: "srv-2")
+        XCTAssertFalse(secondResult)
+        XCTAssertEqual(ctrl.activatingServerId, "srv-1")
+        XCTAssertEqual(epoch, 1)
+        XCTAssertEqual(tracker.value, 1)
+
+        await gate.open()
+        let firstResult = await firstTask.value
+        XCTAssertTrue(firstResult)
+        XCTAssertNil(ctrl.activatingServerId)
+    }
+
+    @MainActor
+    func testViewModelPreservesProtectionStateOnTransientErrorAndUsesRealStatusAfterTurnOn() async {
+        let activeJson = """
+        {
+          "isProtectionOn": true,
+          "pfActive": true,
+          "utunActive": true,
+          "coresAlive": true,
+          "netwatchActive": true,
+          "captivePauseActive": false,
+          "pfEnabled": true,
+          "pfRulesCount": 14,
+          "pfBlockedPackets": 0,
+          "xrayRunning": {"running": true, "pid": 100, "gid": "889", "user": "_vpnguard_proxy"},
+          "singboxRunning": {"running": true, "pid": 101, "gid": 890, "user": "root"},
+          "utunInterface": "utun99",
+          "exitIp": "203.0.113.42"
+        }
+        """
+        let recoveringJson = """
+        {
+          "isProtectionOn": false,
+          "pfActive": true,
+          "utunActive": false,
+          "coresAlive": false,
+          "netwatchActive": true,
+          "captivePauseActive": false,
+          "pfEnabled": true,
+          "pfRulesCount": 14,
+          "pfBlockedPackets": 0,
+          "xrayRunning": {"running": false, "pid": null, "gid": null, "user": null},
+          "singboxRunning": {"running": false, "pid": null, "gid": null, "user": null},
+          "utunInterface": null
+        }
+        """
+
+        let stateBox = LockedValue<String>(activeJson)
+        let shouldFailStatus = LockedValue<Bool>(false)
+
+        let mockCli = ClosureCLIExecutor { args, _, _ in
+            if args.first == "status" {
+                if shouldFailStatus.value {
+                    return CLIResult(exitCode: -2, stdout: "", stderr: "Команда превысила таймаут (10с)")
+                }
+                return CLIResult(exitCode: 0, stdout: stateBox.value, stderr: "")
+            }
+            if args.first == "on" || args.first == "off" {
+                return CLIResult(exitCode: 0, stdout: "ok", stderr: "")
+            }
+            return CLIResult(exitCode: 0, stdout: "", stderr: "")
+        }
+
+        let vm = VPNGuardViewModel(service: VPNGuardService(executor: mockCli), startBackgroundTasks: false)
+
+        // 1. Refresh into active state, then trigger transient CLI error -> must NOT reset to .off
+        await vm.refreshStatus(fast: false)
+        XCTAssertEqual(vm.protectionState, .on(exitIP: .resolved("203.0.113.42")))
+
+        shouldFailStatus.value = true
+        await vm.refreshStatus(fast: true)
+        XCTAssertEqual(vm.protectionState, .on(exitIP: .resolved("203.0.113.42")))
+        XCTAssertNotNil(vm.statusError)
+
+        // 2. Turn off cleanly, then turn on when backend reports PF armed + cores down -> .tunnelRecovering (not unconditional .on)
+        shouldFailStatus.value = false
+        stateBox.value = activeJson.replacingOccurrences(of: "\"isProtectionOn\": true", with: "\"isProtectionOn\": false")
+            .replacingOccurrences(of: "\"pfEnabled\": true", with: "\"pfEnabled\": false")
+            .replacingOccurrences(of: "\"pfRulesCount\": 14", with: "\"pfRulesCount\": 0")
+        await vm.refreshStatus(fast: true)
+        XCTAssertEqual(vm.protectionState, .off)
+
+        stateBox.value = recoveringJson
+        await vm.toggleProtection()
+        XCTAssertEqual(vm.protectionState, .tunnelRecovering)
+    }
+
+    func testCLIExecutorNonBlockingPipesLargeOutputStdinAndTimeoutWithoutFDLeak() async throws {
+        let shExec = CLIExecutor(executablePath: "/bin/sh", argumentsPrefix: ["-c"])
+
+        // 1. Large stdout + stdin round-trip (> 200 KB crosses multiple pipe buffers)
+        let largeInput = Data(repeating: UInt8(ascii: "A"), count: 220_000)
+        let echoRes = await shExec.execute(arguments: ["cat"], stdinData: largeInput, timeout: 5.0)
+        XCTAssertEqual(echoRes.exitCode, 0)
+        XCTAssertEqual(echoRes.stdout.utf8.count, 220_000)
+
+        // 2. Timeout when child ignores SIGTERM and holds stdout/stderr open
+        func openFDCount() -> Int {
+            let maxFD = Int(getdtablesize())
+            var count = 0
+            for fd in 0..<min(maxFD, 4096) {
+                if fcntl(Int32(fd), F_GETFD) != -1 {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        let fdsBefore = openFDCount()
+        let start = Date()
+        for _ in 0..<3 {
+            let res = await shExec.execute(
+                arguments: ["trap '' TERM; printf 'partial-out'; sleep 1.2"],
+                timeout: 0.12
+            )
+            XCTAssertEqual(res.exitCode, -2)
+            XCTAssertTrue(res.stderr.contains("таймаут"))
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        // 3 sequential 0.12s timeouts must return in << 1.2s (not waiting for the 1.2s sleep!)
+        XCTAssertLessThan(elapsed, 1.0)
+
+        // Allow Foundation internal dispatch cleanup a brief moment, then verify pipe FDs did not leak
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let fdsAfter = openFDCount()
+        XCTAssertLessThanOrEqual(fdsAfter, fdsBefore + 2, "Expected no pipe FD leak across repeated CLI timeouts")
+    }
+
+    @MainActor
+    func testGitHubReleaseReplaceAndRelaunchFailsGracefullyWithoutTerminating() throws {
+        let stagedDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("vpnguard-staged-test-\(UUID().uuidString).app")
+        try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+
+        let updater = GitHubReleaseUpdater.shared
+        updater.installStage = .relaunching
+
+        let ok = updater.replaceAndRelaunch(
+            stagedAppPath: stagedDir.path,
+            nohupPath: "/nonexistent/nohup-binary",
+            terminateOnSuccess: false
+        )
+        XCTAssertFalse(ok)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedDir.path), "Staged bundle must be cleaned up on launch failure")
+        if case .failed = updater.installStage {
+            // expected
+        } else {
+            XCTFail("Expected installStage to become .failed, got \(updater.installStage)")
+        }
+        updater.installStage = .idle
+    }
+
+    // MARK: - Phase 4A Tests (P2-5 & P2-7)
+
+    func testLaunchAtLoginManagerSerializesXMLPlistSafelyAndSurfacesErrors() throws {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("vpnguard-login-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpDir.path)
+            try? fm.removeItem(at: tmpDir)
+        }
+
+        let plistURL = tmpDir.appendingPathComponent("com.vpnguard.app.plist")
+        let trickyAppPath = "/Users/O'Brien & Co <Dev>/VPNGuard.app"
+        let enabled = try LaunchAtLoginManager.shared.updateEnabled(true, plistURL: plistURL, appPath: trickyAppPath)
+        XCTAssertTrue(enabled)
+        XCTAssertTrue(LaunchAtLoginManager.shared.isEnabled(plistURL: plistURL))
+
+        let rawData = try Data(contentsOf: plistURL)
+        let parsed = try PropertyListSerialization.propertyList(from: rawData, options: [], format: nil) as? [String: Any]
+        XCTAssertEqual(parsed?["Label"] as? String, "com.vpnguard.app")
+        XCTAssertEqual(parsed?["ProgramArguments"] as? [String], ["/usr/bin/open", "-a", trickyAppPath])
+        XCTAssertEqual(parsed?["RunAtLoad"] as? Bool, true)
+
+        let disabled = try LaunchAtLoginManager.shared.updateEnabled(false, plistURL: plistURL)
+        XCTAssertFalse(disabled)
+        XCTAssertFalse(fm.fileExists(atPath: plistURL.path))
+
+        // Disabling again when already absent must succeed cleanly (no-op)
+        XCTAssertNoThrow(try LaunchAtLoginManager.shared.updateEnabled(false, plistURL: plistURL))
+
+        // Read-only directory must throw instead of silently swallowing the error
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: tmpDir.path)
+        XCTAssertThrowsError(try LaunchAtLoginManager.shared.updateEnabled(true, plistURL: plistURL, appPath: trickyAppPath))
+        XCTAssertNotNil(LaunchAtLoginManager.shared.lastError)
+    }
+
+    func testLocalRepoUpdaterEnforcesScriptTimeoutAndTerminatesProcess() async throws {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("vpnguard-updater-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let scriptURL = tmpDir.appendingPathComponent("update.sh")
+        let hungScript = """
+        #!/bin/bash
+        sleep 30
+        """
+        try hungScript.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let started = Date()
+        do {
+            _ = try await LocalRepoUpdater.shared.runUpdateScript(repoPath: tmpDir.path, timeout: 0.25)
+            XCTFail("Expected hung update.sh to throw timeout error")
+        } catch {
+            let elapsed = Date().timeIntervalSince(started)
+            XCTAssertLessThan(elapsed, 3.0)
+            XCTAssertTrue(error.localizedDescription.contains("Превышено время ожидания"), "Unexpected error: \(error.localizedDescription)")
+        }
+    }
+
+    func testTrafficAggregatorAsyncAndBundledSpriteResource() async {
+        XCTAssertNotNil(SakugaToggleSprites.spriteSheetURL(), "Bundled WebP sprite sheet must resolve via Bundle.module / Resources")
+
+        let c1 = ClashConnection(
+            id: "a1",
+            metadata: ClashMetadata(network: "tcp", destinationIP: "203.0.113.10", destinationPort: "443", host: "openai.com", dnsMode: "normal", processPath: "/Applications/Cursor.app/Contents/MacOS/Cursor"),
+            upload: 256,
+            download: 1024,
+            start: "2026-01-01T00:00:00Z",
+            chains: ["xray-upstream"],
+            rule: "DomainSuffix",
+            rulePayload: "openai.com"
+        )
+        let res = await TrafficAggregator.aggregateAsync(connections: [c1], filter: .proxy, searchQuery: "openai")
+        XCTAssertEqual(res.filtered.count, 1)
+        XCTAssertEqual(res.grouped.count, 1)
+        XCTAssertEqual(res.grouped[0].processName, "Cursor")
+    }
+
+    @MainActor
+    func testPhase4BDomainRulesServerProtocolLanAllowAndNotificationSafety() async throws {
+        // 1. Leading-dot TLD rules (.ru, .by, .su, .рф, .xn--p1ai) allowed; invalid leading-dot multi-label rejected
+        XCTAssertTrue(VPNGuardViewModel.isValidDomainHost(".ru"))
+        XCTAssertTrue(VPNGuardViewModel.isValidDomainHost(".by"))
+        XCTAssertTrue(VPNGuardViewModel.isValidDomainHost(".su"))
+        XCTAssertTrue(VPNGuardViewModel.isValidDomainHost(".рф"))
+        XCTAssertTrue(VPNGuardViewModel.isValidDomainHost(".xn--p1ai"))
+        XCTAssertFalse(VPNGuardViewModel.isValidDomainHost(".example.com"))
+        XCTAssertFalse(VPNGuardViewModel.isValidDomainHost(".123"))
+        XCTAssertFalse(VPNGuardViewModel.isValidDomainHost(".a"))
+
+        // 2. Compound public suffixes in rootDomain
+        XCTAssertNil(VPNGuardViewModel.rootDomain(from: ".ru"))
+        XCTAssertNil(VPNGuardViewModel.rootDomain(from: "bbc.co.uk"))
+        XCTAssertEqual(VPNGuardViewModel.rootDomain(from: "news.bbc.co.uk"), "bbc.co.uk")
+        XCTAssertNil(VPNGuardViewModel.rootDomain(from: "example.org.ru"))
+        XCTAssertEqual(VPNGuardViewModel.rootDomain(from: "sub.example.org.ru"), "example.org.ru")
+        XCTAssertEqual(VPNGuardViewModel.rootDomain(from: "mail.ya.ru"), "ya.ru")
+
+        // 3. ServerProfile protocol & allowInsecure + VlessPreviewParser port & allowInsecure checks
+        let trojanJson = """
+        {
+          "id": "srv-1",
+          "name": "Trojan Edge",
+          "protocol": "trojan",
+          "host": "203.0.113.20",
+          "port": 443,
+          "transport": "tcp",
+          "security": "tls",
+          "allowInsecure": true,
+          "isActive": false
+        }
+        """
+        let decodedSrv = try JSONDecoder().decode(ServerProfile.self, from: Data(trojanJson.utf8))
+        XCTAssertEqual(decodedSrv.protocol.uppercased(), "TROJAN")
+        XCTAssertTrue(decodedSrv.allowInsecure)
+
+        let previewRes = VlessPreviewParser.parse(
+            uri: "vless://a3b98c76-2f1d-4e5a-8b9c-123456789abc@203.0.113.11:443?security=tls&allowInsecure=1#Warn"
+        )
+        if case .success(let parsed) = previewRes {
+            XCTAssertTrue(parsed.allowInsecure)
+            XCTAssertEqual(parsed.protocol, "vless")
+        } else {
+            XCTFail("Expected valid VLESS URI preview")
+        }
+
+        let badPortJson = #"{"outbounds":[{"protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.10","port":70000}]}}]}"#
+        if case .success = VlessPreviewParser.parse(uri: badPortJson) {
+            XCTFail("Expected out-of-range port 70000 to be rejected")
+        }
+
+        // 4. LanAllowController.addHost returns false on CLI failure so UI fields stay intact
+        let failingExec = ClosureCLIExecutor { _, _, _ in
+            CLIResult(exitCode: 1, stdout: "", stderr: "apply failed")
+        }
+        let lanCtrl = LanAllowController(service: VPNGuardService(executor: failingExec), onToast: { _, _ in })
+        let addedOnFail = await lanCtrl.addHost(ip: "192.168.1.50", label: "NAS")
+        XCTAssertFalse(addedOnFail)
+
+        // 5. Notification center guard never crashes under swift test / XCTest
+        XCTAssertFalse(VPNGuardService.canUseUserNotificationCenter)
+        VPNGuardService.shared.sendUserNotification(title: "Test", message: "Safe under XCTest")
+    }
+}
+
+// MARK: - Test Concurrency Helpers
+
+private final class ClosureCLIExecutor: CLIExecuting, @unchecked Sendable {
+    private let handler: @Sendable ([String], Data?, TimeInterval) async -> CLIResult
+
+    init(_ handler: @escaping @Sendable ([String], Data?, TimeInterval) async -> CLIResult) {
+        self.handler = handler
+    }
+
+    func execute(arguments: [String], stdinData: Data?, timeout: TimeInterval) async -> CLIResult {
+        await handler(arguments, stdinData, timeout)
+    }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var arrived = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        arrived = true
+        for cont in arrivalWaiters {
+            cont.resume()
+        }
+        arrivalWaiters.removeAll()
+
+        if isOpen { return }
+        await withCheckedContinuation { cont in
+            waiters.append(cont)
+        }
+    }
+
+    func waitUntilArrived() async {
+        if arrived { return }
+        await withCheckedContinuation { cont in
+            arrivalWaiters.append(cont)
+        }
+    }
+
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for cont in pending {
+            cont.resume()
+        }
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+private final class LockedValue<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: T
+
+    init(_ initial: T) {
+        self.storage = initial
+    }
+
+    var value: T {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            storage = newValue
+            lock.unlock()
+        }
     }
 }

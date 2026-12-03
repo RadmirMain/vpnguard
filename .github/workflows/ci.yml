@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Python, Bash, PF syntax, and C helper compilation
+        run: |
+          python3 -m py_compile src/vpnguard.py src/vpnguard_core/*.py
+          bash -n install.sh uninstall.sh update.sh scripts/*.sh bin/vpnguard src/pf/vpnguard-pf-boot.sh src/browser/vpnguard-browser app/VPNGuardApp/build_app.sh tests/live_test.sh wrappers/claude wrappers/zshrc_snippet.sh
+          pfctl -n -v -f src/pf/vpnguard.pf.conf
+          pfctl -n -v -f src/pf/vpnguard-captive.pf.conf
+          clang -Wall -Wextra -Werror -O2 -arch arm64 -o /tmp/vpnguard-exec src/vpnguard_exec.c
+          rm -f /tmp/vpnguard-exec
+
+      - name: Install sing-box and xray for config validation tests
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install sing-box xray
+
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run Swift unit and cross-language contract tests
+        run: swift test --package-path app/VPNGuardApp
+
+      - name: Build VPNGuardApp and vpnguard-netwatch (Release arm64)
+        run: |
+          swift build --package-path app/VPNGuardApp -c release --arch arm64
+          test -x app/VPNGuardApp/.build/release/VPNGuardApp
+          test -x app/VPNGuardApp/.build/release/vpnguard-netwatch

@@ -45,7 +45,6 @@
 #define LAN_ALLOW_MAX_BYTES  4096
 #define BROWSER_WRAPPER      "/usr/local/bin/vpnguard-browser"
 #define TZ_CONFIG_FILE       "/usr/local/etc/vpnguard/timezone"
-#define JSON_CONFIG_FILE     "/usr/local/etc/vpnguard/config.json"
 
 static void print_usage(const char *progname) {
     fprintf(stderr, "Usage: %s <command> [args...]\n", progname);
@@ -484,7 +483,7 @@ int main(int argc, char *argv[]) {
             if (setregid(target_gid, target_gid) != 0) {
                 fprintf(stderr, "vpnguard-exec: [!] Error: Cannot set GID without privileges: %s\n",
                         strerror(errno));
-                fprintf(stderr, "vpnguard-exec: [i] Binary must be installed setuid root (chmod 4755 root:vpnguard)\n");
+                fprintf(stderr, "vpnguard-exec: [i] Binary must be installed setuid root (chmod 04750, chown root:admin)\n");
                 _exit(1);
             }
         }
@@ -517,7 +516,7 @@ int main(int argc, char *argv[]) {
         unsetenv("all_proxy");
     }
 
-    char no_proxy_val[2048];
+    char no_proxy_val[4200];
     build_no_proxy_value(LAN_ALLOW_TXT_FILE, no_proxy_val, sizeof(no_proxy_val), 1);
     setenv("NO_PROXY", no_proxy_val, 1);
     setenv("no_proxy", no_proxy_val, 1);

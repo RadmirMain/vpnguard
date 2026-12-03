@@ -86,9 +86,9 @@ cmd_browser() {
 
 cmd_traffic() {
     echo -e "${C_BOLD}${C_CYAN}=== 📊 Тест 5: Проверка маршрутизации через Clash API ===${C_RESET}"
-    SECRET=$(tr -d '[:space:]' < /usr/local/etc/vpnguard/api_secret 2>/dev/null || true)
-    if [[ -z "$SECRET" ]]; then
-        echo -e "${C_RED}Не удалось прочитать Clash API secret${C_RESET}"
+    SECRET_FILE="/usr/local/etc/vpnguard/api_secret"
+    if [[ ! -r "${SECRET_FILE}" || ! -s "${SECRET_FILE}" ]]; then
+        echo -e "${C_RED}Не удалось прочитать Clash API secret (${SECRET_FILE})${C_RESET}"
         exit 1
     fi
 
@@ -97,25 +97,38 @@ cmd_traffic() {
     curl -sI --max-time 3 https://ya.ru/robots.txt >/dev/null 2>&1 &
     sleep 0.2
 
-    python3 -c "
-import urllib.request, json
-req = urllib.request.Request('http://127.0.0.1:9090/connections', headers={'Authorization': 'Bearer $SECRET'})
+    python3 - "${SECRET_FILE}" <<'PY'
+import json
+import sys
+import urllib.request
+
+secret_path = sys.argv[1]
+with open(secret_path, "r", encoding="utf-8") as sf:
+    secret = sf.read().strip()
+if not secret:
+    print("Не удалось прочитать Clash API secret")
+    sys.exit(1)
+
+req = urllib.request.Request(
+    "http://127.0.0.1:9090/connections",
+    headers={"Authorization": f"Bearer {secret}"},
+)
 try:
-    with urllib.request.urlopen(req) as resp:
-        data = json.loads(resp.read().decode())
-    print('\nАктивные соединения в реальном времени:')
-    print(f'{\"Хост / Назначение\":40} | {\"Цепочка\":15} | {\"Тип маршрута\":15}')
-    print('-' * 75)
-    for c in data.get('connections', [])[-8:]:
-        meta = c.get('metadata', {})
-        host = meta.get('host') or meta.get('destinationIP') or '—'
-        chains = c.get('chains', [])
-        is_proxy = any('xray' in str(ch).lower() or 'proxy' in str(ch).lower() for ch in chains)
-        route_label = 'Прокси (Xray)' if is_proxy else 'Прямой (Direct)'
-        print(f'{str(host)[:38]:40} | {str(chains)[:15]:15} | {route_label:15}')
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    print("\nАктивные соединения в реальном времени:")
+    print(f'{"Хост / Назначение":40} | {"Цепочка":15} | {"Тип маршрута":15}')
+    print("-" * 75)
+    for c in data.get("connections", [])[-8:]:
+        meta = c.get("metadata", {})
+        host = meta.get("host") or meta.get("destinationIP") or "—"
+        chains = c.get("chains", [])
+        is_proxy = any("xray" in str(ch).lower() or "proxy" in str(ch).lower() for ch in chains)
+        route_label = "Прокси (Xray)" if is_proxy else "Прямой (Direct)"
+        print(f"{str(host)[:38]:40} | {str(chains)[:15]:15} | {route_label:15}")
 except Exception as e:
-    print('Ошибка опроса Clash API:', e)
-"
+    print("Ошибка опроса Clash API:", e)
+PY
 }
 
 cmd_status() {

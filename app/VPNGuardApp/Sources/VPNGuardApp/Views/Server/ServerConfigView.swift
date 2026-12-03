@@ -123,11 +123,20 @@ public struct ServerConfigView: View {
                     }
 
                     if let cooldown = vm.failoverCooldownUntil, cooldown.timeIntervalSinceNow > 0 {
-                        let secs = Int(ceil(cooldown.timeIntervalSinceNow))
-                        Text("Пауза цикла failover (\(secs)с). PF Kill-Switch остаётся активным.")
-                            .font(VGTokens.Typography.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(VGTokens.Colors.statusWarning)
+                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            let remaining = cooldown.timeIntervalSince(context.date)
+                            if remaining > 0 {
+                                let secs = Int(ceil(remaining))
+                                Text("Пауза цикла failover (\(secs)с). PF Kill-Switch остаётся активным.")
+                                    .font(VGTokens.Typography.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(VGTokens.Colors.statusWarning)
+                            } else {
+                                Text("При 3 сбоях подряд: ре-синк PF, затем выбор самого быстрого доступного сервера")
+                                    .font(VGTokens.Typography.caption)
+                                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                            }
+                        }
                     } else {
                         Text("При 3 сбоях подряд: ре-синк PF, затем выбор самого быстрого доступного сервера")
                             .font(VGTokens.Typography.caption)
@@ -185,6 +194,11 @@ public struct ServerConfigView: View {
                     }
 
                     Spacer(minLength: VGTokens.Spacing.gridGap)
+
+                    if server.allowInsecure {
+                        VGStatusBadge("allowInsecure", tone: .warning)
+                            .help("Проверка TLS-сертификата сервера отключена (allowInsecure=true) — уязвимо к MITM")
+                    }
 
                     if let ping = vm.serverLatencies[server.id] {
                         latencyBadge(for: ping)
@@ -269,7 +283,7 @@ public struct ServerConfigView: View {
 
     private func serverMetadataLine(for server: ServerProfile) -> String {
         var parts = [
-            "VLESS",
+            server.protocol.uppercased(),
             VGFormatters.formatProtocol(server.transport),
             VGFormatters.formatProtocol(server.security)
         ]
@@ -278,6 +292,9 @@ public struct ServerConfigView: View {
         }
         if let sni = server.sni, !sni.isEmpty {
             parts.append("SNI: \(sni)")
+        }
+        if server.allowInsecure {
+            parts.append("TLS без проверки (allowInsecure)")
         }
         return parts.joined(separator: " · ")
     }
@@ -459,7 +476,7 @@ private struct AddServerSheet: View {
                             }
 
                             HStack(spacing: 6) {
-                                VGStatusBadge("VLESS", tone: .neutral)
+                                VGStatusBadge(parsed.protocol.uppercased(), tone: .neutral)
                                 VGStatusBadge(VGFormatters.formatProtocol(parsed.transport), tone: .neutral)
                                 VGStatusBadge(VGFormatters.formatProtocol(parsed.security), tone: .neutral)
                                 if !parsed.flow.isEmpty {
@@ -467,6 +484,20 @@ private struct AddServerSheet: View {
                                 }
                                 if !parsed.sni.isEmpty {
                                     VGStatusBadge("SNI: \(parsed.sni)", tone: .neutral)
+                                }
+                                if parsed.allowInsecure {
+                                    VGStatusBadge("allowInsecure", tone: .warning)
+                                }
+                            }
+
+                            if parsed.allowInsecure {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(VGTokens.Colors.statusWarning)
+                                        .accessibilityHidden(true)
+                                    Text("Внимание: allowInsecure=1 отключает проверку TLS-сертификата и делает соединение уязвимым к перехвату (MITM).")
+                                        .font(VGTokens.Typography.caption)
+                                        .foregroundStyle(VGTokens.Colors.statusWarning)
                                 }
                             }
                         }

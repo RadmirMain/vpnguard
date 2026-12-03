@@ -1,22 +1,232 @@
 import Foundation
+import Darwin
 
-public struct CLIResult {
+public struct CLIResult: Equatable, Sendable {
     public let exitCode: Int32
     public let stdout: String
     public let stderr: String
+
+    public init(exitCode: Int32, stdout: String, stderr: String) {
+        self.exitCode = exitCode
+        self.stdout = stdout
+        self.stderr = stderr
+    }
 
     public var isSuccess: Bool {
         return exitCode == 0
     }
 }
 
-public final class CLIExecutor: @unchecked Sendable {
+public protocol CLIExecuting: Sendable {
+    func execute(
+        arguments: [String],
+        stdinData: Data?,
+        timeout: TimeInterval
+    ) async -> CLIResult
+}
+
+public extension CLIExecuting {
+    func execute(
+        arguments: [String],
+        stdinData: Data? = nil,
+        timeout: TimeInterval = 25.0
+    ) async -> CLIResult {
+        await execute(arguments: arguments, stdinData: stdinData, timeout: timeout)
+    }
+}
+
+private final class LockedPipeReader: @unchecked Sendable {
+    private let handle: FileHandle
+    private let fd: Int32
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var isClosed = false
+
+    init(pipe: Pipe) {
+        let fh = pipe.fileHandleForReading
+        self.handle = fh
+        self.fd = fh.fileDescriptor
+        let flags = fcntl(self.fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(self.fd, F_SETFL, flags | O_NONBLOCK)
+        }
+    }
+
+    func start() {
+        handle.readabilityHandler = { [weak self] fh in
+            guard let self else {
+                fh.readabilityHandler = nil
+                return
+            }
+            if self.readAvailableNonBlocking() {
+                fh.readabilityHandler = nil
+            }
+        }
+    }
+
+    /// Reads all currently available bytes without blocking.
+    /// Returns `true` when EOF or a fatal descriptor error is reached.
+    @discardableResult
+    private func readAvailableNonBlocking() -> Bool {
+        var scratch = [UInt8](repeating: 0, count: 65_536)
+        lock.lock()
+        defer { lock.unlock() }
+        if isClosed {
+            return true
+        }
+        while true {
+            let count = scratch.withUnsafeMutableBytes { rawBuf -> Int in
+                guard let base = rawBuf.baseAddress else { return 0 }
+                return Darwin.read(fd, base, rawBuf.count)
+            }
+            if count > 0 {
+                buffer.append(scratch, count: count)
+            } else if count == 0 {
+                isClosed = true
+                try? handle.close()
+                return true
+            } else {
+                let err = errno
+                if err == EINTR {
+                    continue
+                }
+                if err == EAGAIN || err == EWOULDBLOCK {
+                    return false
+                }
+                isClosed = true
+                try? handle.close()
+                return true
+            }
+        }
+    }
+
+    func drainAndClose() -> Data {
+        handle.readabilityHandler = nil
+        _ = readAvailableNonBlocking()
+        lock.lock()
+        if !isClosed {
+            isClosed = true
+            try? handle.close()
+        }
+        let data = buffer
+        lock.unlock()
+        return data
+    }
+
+    func closeOnTimeout() -> Data {
+        handle.readabilityHandler = nil
+        lock.lock()
+        if !isClosed {
+            isClosed = true
+            try? handle.close()
+        }
+        let data = buffer
+        lock.unlock()
+        return data
+    }
+}
+
+private final class LockedPipeWriter: @unchecked Sendable {
+    private let handle: FileHandle
+    private let fd: Int32
+    private let data: Data
+    private let lock = NSLock()
+    private var offset: Int = 0
+    private var isClosed = false
+
+    init(pipe: Pipe, data: Data) {
+        let fh = pipe.fileHandleForWriting
+        self.handle = fh
+        self.fd = fh.fileDescriptor
+        self.data = data
+        let flags = fcntl(self.fd, F_GETFL)
+        if flags >= 0 {
+            _ = fcntl(self.fd, F_SETFL, flags | O_NONBLOCK)
+        }
+    }
+
+    func start() {
+        if data.isEmpty {
+            close()
+            return
+        }
+        handle.writeabilityHandler = { [weak self] fh in
+            guard let self else {
+                fh.writeabilityHandler = nil
+                return
+            }
+            if self.writeAvailableNonBlocking() {
+                fh.writeabilityHandler = nil
+            }
+        }
+    }
+
+    /// Writes as many bytes as the pipe accepts without blocking.
+    /// Returns `true` when all bytes are written or the pipe closed.
+    private func writeAvailableNonBlocking() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if isClosed {
+            return true
+        }
+        while offset < data.count {
+            let written = data.withUnsafeBytes { rawBuf -> Int in
+                guard let base = rawBuf.baseAddress else { return 0 }
+                let ptr = base.advanced(by: offset)
+                return Darwin.write(fd, ptr, data.count - offset)
+            }
+            if written > 0 {
+                offset += written
+            } else if written < 0 {
+                let err = errno
+                if err == EINTR {
+                    continue
+                }
+                if err == EAGAIN || err == EWOULDBLOCK {
+                    return false
+                }
+                isClosed = true
+                try? handle.close()
+                return true
+            } else {
+                break
+            }
+        }
+        if offset >= data.count {
+            isClosed = true
+            try? handle.close()
+            return true
+        }
+        return false
+    }
+
+    func close() {
+        handle.writeabilityHandler = nil
+        lock.lock()
+        if !isClosed {
+            isClosed = true
+            try? handle.close()
+        }
+        lock.unlock()
+    }
+}
+
+public final class CLIExecutor: CLIExecuting, @unchecked Sendable {
     public static let shared = CLIExecutor()
 
-    private let sudoPath = "/usr/bin/sudo"
-    private let vpnguardPath = "/usr/local/bin/vpnguard"
+    private let executablePath: String
+    private let argumentsPrefix: [String]
 
-    private init() {
+    private convenience init() {
+        self.init(
+            executablePath: "/usr/bin/sudo",
+            argumentsPrefix: ["-n", "/usr/local/bin/vpnguard"]
+        )
+    }
+
+    internal init(executablePath: String, argumentsPrefix: [String]) {
+        self.executablePath = executablePath
+        self.argumentsPrefix = argumentsPrefix
         signal(SIGPIPE, SIG_IGN)
     }
 
@@ -25,112 +235,102 @@ public final class CLIExecutor: @unchecked Sendable {
         stdinData: Data? = nil,
         timeout: TimeInterval = 25.0
     ) async -> CLIResult {
-        let sPath = self.sudoPath
-        let vPath = self.vpnguardPath
+        let execPath = self.executablePath
+        let prefix = self.argumentsPrefix
+
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: sPath)
-                process.arguments = ["-n", vPath] + arguments
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: execPath)
+            process.arguments = prefix + arguments
 
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = errPipe
 
-                var inPipe: Pipe? = nil
-                if stdinData != nil {
-                    let pipe = Pipe()
-                    process.standardInput = pipe
-                    inPipe = pipe
-                }
+            let outReader = LockedPipeReader(pipe: outPipe)
+            let errReader = LockedPipeReader(pipe: errPipe)
 
-                let lock = NSLock()
-                var finished = false
-                var timedOut = false
-                var outData = Data()
-                var errData = Data()
+            let (inPipe, inWriter): (Pipe?, LockedPipeWriter?)
+            if let dataToWrite = stdinData {
+                let pipe = Pipe()
+                process.standardInput = pipe
+                inPipe = pipe
+                inWriter = LockedPipeWriter(pipe: pipe, data: dataToWrite)
+            } else {
+                process.standardInput = FileHandle.nullDevice
+                inPipe = nil
+                inWriter = nil
+            }
 
-                let finishOnce: (Int32, String, String) -> Void = { code, outStr, errStr in
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !finished else { return }
-                    finished = true
-                    continuation.resume(returning: CLIResult(exitCode: code, stdout: outStr, stderr: errStr))
-                }
+            let stateLock = NSLock()
+            var finished = false
 
-                let timeoutWork = DispatchWorkItem {
-                    lock.lock()
-                    let alreadyDone = finished
-                    if !alreadyDone {
-                        timedOut = true
-                    }
-                    lock.unlock()
-                    if !alreadyDone {
-                        if process.isRunning {
-                            process.terminate()
-                        }
-                        // Unblock caller immediately; setuid sudo ignores SIGTERM from non-root UI.
-                        finishOnce(-2, "", "Команда превысила таймаут (\(Int(timeout))с)")
-                    }
-                }
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
-
-                do {
-                    try process.run()
-                } catch {
-                    timeoutWork.cancel()
-                    finishOnce(-1, "", error.localizedDescription)
+            let finishOnce: (Int32, String, String) -> Void = { code, outStr, errStr in
+                stateLock.lock()
+                if finished {
+                    stateLock.unlock()
                     return
                 }
+                finished = true
+                stateLock.unlock()
+                continuation.resume(returning: CLIResult(exitCode: code, stdout: outStr, stderr: errStr))
+            }
 
-                let ioGroup = DispatchGroup()
+            let timeoutWork = DispatchWorkItem {
+                stateLock.lock()
+                let alreadyFinished = finished
+                stateLock.unlock()
+                guard !alreadyFinished else { return }
 
-                if let dataToWrite = stdinData, let pipe = inPipe {
-                    ioGroup.enter()
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        let handle = pipe.fileHandleForWriting
-                        try? handle.write(contentsOf: dataToWrite)
-                        try? handle.close()
-                        ioGroup.leave()
-                    }
+                // Detach handlers and close pipe FDs immediately so hung setuid sudo cannot leak FDs or GCD threads.
+                inWriter?.close()
+                let partialOutData = outReader.closeOnTimeout()
+                let partialErrData = errReader.closeOnTimeout()
+                process.terminationHandler = nil
+
+                if process.isRunning {
+                    process.terminate()
                 }
 
-                ioGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let d = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    lock.lock()
-                    outData = d
-                    lock.unlock()
-                    ioGroup.leave()
-                }
+                let partialOut = String(decoding: partialOutData, as: UTF8.self)
+                let partialErr = String(decoding: partialErrData, as: UTF8.self)
+                let timeoutDisplay = timeout >= 1.0
+                    ? "\(Int(timeout))с"
+                    : String(format: "%.2fс", timeout)
+                let errMsg = partialErr.isEmpty ? "Команда превысила таймаут (\(timeoutDisplay))" : partialErr
+                finishOnce(-2, partialOut, errMsg)
+            }
 
-                ioGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let d = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    lock.lock()
-                    errData = d
-                    lock.unlock()
-                    ioGroup.leave()
-                }
-
-                process.waitUntilExit()
-                ioGroup.wait()
+            process.terminationHandler = { proc in
                 timeoutWork.cancel()
+                inWriter?.close()
+                let outData = outReader.drainAndClose()
+                let errData = errReader.drainAndClose()
+                let outStr = String(decoding: outData, as: UTF8.self)
+                let errStr = String(decoding: errData, as: UTF8.self)
+                finishOnce(proc.terminationStatus, outStr, errStr)
+            }
 
-                let outStr = String(data: outData, encoding: .utf8) ?? ""
-                let errStr = String(data: errData, encoding: .utf8) ?? ""
+            outReader.start()
+            errReader.start()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
 
-                lock.lock()
-                let didTimeout = timedOut
-                lock.unlock()
-
-                if didTimeout {
-                    let msg = errStr.isEmpty ? "Команда превысила таймаут (\(Int(timeout))с)" : errStr
-                    finishOnce(-2, outStr, msg)
-                } else {
-                    finishOnce(process.terminationStatus, outStr, errStr)
+            do {
+                try process.run()
+                inWriter?.start()
+            } catch {
+                timeoutWork.cancel()
+                process.terminationHandler = nil
+                inWriter?.close()
+                _ = outReader.closeOnTimeout()
+                _ = errReader.closeOnTimeout()
+                try? outPipe.fileHandleForWriting.close()
+                try? errPipe.fileHandleForWriting.close()
+                if let pipe = inPipe {
+                    try? pipe.fileHandleForReading.close()
                 }
+                finishOnce(-1, "", error.localizedDescription)
             }
         }
     }

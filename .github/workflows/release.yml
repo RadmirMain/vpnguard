@@ -53,33 +53,15 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build VPNGuard.app (Release arm64) with bundled backend
+        env:
+          VPNGUARD_ARCH: arm64
         working-directory: app/VPNGuardApp
         run: |
           REPO_ROOT="$(cd ../.. && pwd)"
+          source "${REPO_ROOT}/scripts/frontend-common.sh"
           swift build -c release --arch arm64
-          mkdir -p dist/VPNGuard.app/Contents/MacOS
-          mkdir -p dist/VPNGuard.app/Contents/Resources/backend
-          cp .build/release/VPNGuardApp dist/VPNGuard.app/Contents/MacOS/VPNGuardApp
-          chmod +x dist/VPNGuard.app/Contents/MacOS/VPNGuardApp
-          cp Resources/Info.plist dist/VPNGuard.app/Contents/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.ver.outputs.version }}" dist/VPNGuard.app/Contents/Info.plist
-          if [[ -f Resources/AppIcon.icns ]]; then
-            cp Resources/AppIcon.icns dist/VPNGuard.app/Contents/Resources/AppIcon.icns
-          fi
-          echo -n "APPL????" > dist/VPNGuard.app/Contents/PkgInfo
-          find Package.swift build_app.sh Resources Sources -type f ! -name '.DS_Store' \
-            -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}' > dist/VPNGuard.app/Contents/Resources/frontend.sha256
-
-          # Bundle backend payload + prebuilt vpnguard-exec + canonical backend.sha256 inside Resources/backend
-          source "${REPO_ROOT}/scripts/backend-common.sh"
-          NETWATCH_BIN=""
-          if [[ -f .build/release/vpnguard-netwatch ]]; then
-            NETWATCH_BIN=".build/release/vpnguard-netwatch"
-          fi
-          vpnguard_stage_backend_payload "${REPO_ROOT}" "dist/VPNGuard.app/Contents/Resources/backend" "${NETWATCH_BIN}"
-
-          xattr -cr dist/VPNGuard.app || true
-          codesign --force --deep --sign - dist/VPNGuard.app
+          mkdir -p dist
+          vpnguard_assemble_app_bundle "${REPO_ROOT}" ".build/release" "dist/VPNGuard.app" "${{ steps.ver.outputs.version }}"
 
       - name: Package ZIP via ditto and compute SHA-256
         working-directory: app/VPNGuardApp/dist
@@ -87,26 +69,28 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent VPNGuard.app VPNGuard-macos-arm64.zip
           shasum -a 256 VPNGuard-macos-arm64.zip > VPNGuard-macos-arm64.zip.sha256
 
-      - name: Sign ZIP with Ed25519 (if RELEASE_SIGNING_PRIVATE_KEY secret is set)
+      - name: Sign ZIP with Ed25519
         env:
           RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
         working-directory: app/VPNGuardApp/dist
         run: |
-          if [[ -n "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]]; then
-            swift -e '
-            import Foundation
-            import CryptoKit
-            let keyB64 = ProcessInfo.processInfo.environment["RELEASE_SIGNING_PRIVATE_KEY"]!.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let keyData = Data(base64Encoded: keyB64) else { fatalError("Invalid base64 key") }
-            let privKey = try Curve25519.Signing.PrivateKey(rawRepresentation: keyData)
-            let zipData = try Data(contentsOf: URL(fileURLWithPath: "VPNGuard-macos-arm64.zip"))
-            let sig = try privKey.signature(for: zipData)
-            try sig.base64EncodedString().write(toFile: "VPNGuard-macos-arm64.zip.sig", atomically: true, encoding: .utf8)
-            '
-            echo "Created Ed25519 signature VPNGuard-macos-arm64.zip.sig"
-          else
-            echo "RELEASE_SIGNING_PRIVATE_KEY not set; skipping Ed25519 .sig generation"
+          if [[ -z "${RELEASE_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "::error::RELEASE_SIGNING_PRIVATE_KEY secret is not set; refusing to publish unsigned release." >&2
+            exit 1
           fi
+          swift -e '
+          import Foundation
+          import CryptoKit
+          let keyB64 = ProcessInfo.processInfo.environment["RELEASE_SIGNING_PRIVATE_KEY"]!.trimmingCharacters(in: .whitespacesAndNewlines)
+          guard let keyData = Data(base64Encoded: keyB64) else { fatalError("Invalid base64 key") }
+          let privKey = try Curve25519.Signing.PrivateKey(rawRepresentation: keyData)
+          let zipData = try Data(contentsOf: URL(fileURLWithPath: "VPNGuard-macos-arm64.zip"))
+          let sig = try privKey.signature(for: zipData)
+          try sig.base64EncodedString().write(toFile: "VPNGuard-macos-arm64.zip.sig", atomically: true, encoding: .utf8)
+          '
+          test -s VPNGuard-macos-arm64.zip.sha256
+          test -s VPNGuard-macos-arm64.zip.sig
+          echo "Created Ed25519 signature VPNGuard-macos-arm64.zip.sig"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -114,7 +98,7 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: VPNGuard ${{ steps.ver.outputs.tag }}
           generate_release_notes: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           body: |
             ### Первичная установка на macOS (если скачано через браузер)
             Так как релиз подписан ad-hoc без платного сертификата Apple Developer ID, после переноса `VPNGuard.app` в `/Applications` выполните один раз:

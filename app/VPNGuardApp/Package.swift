@@ -13,7 +13,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "VPNGuardApp",
-            path: "Sources/VPNGuardApp"
+            path: "Sources/VPNGuardApp",
+            resources: [
+                .process("Resources")
+            ]
         ),
         .executableTarget(
             name: "VPNGuardNetWatch",

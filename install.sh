@@ -102,44 +102,74 @@ chmod 755 /usr/local/etc/vpnguard /var/db/vpnguard
 chown root:vpnguard /var/db/vpnguard/browser-profile
 chmod 770 /var/db/vpnguard/browser-profile
 
-if [[ -f "/usr/local/libexec/vpnguard-xray" ]] && file -b "/usr/local/libexec/vpnguard-xray" | grep -q "Mach-O"; then
-    echo -e "    ${C_GREEN}✓ Preserved existing Mach-O binary at /usr/local/libexec/vpnguard-xray${C_RESET}"
-else
-    XRAY_BIN=""
-    for cand in "${SCRIPT_DIR}/bin/vpnguard-xray" /opt/homebrew/bin/xray /usr/local/bin/xray /opt/homebrew/opt/xray/bin/xray /usr/local/opt/xray/bin/xray; do
-        if [[ -f "${cand}" ]] && file -b "${cand}" | grep -q "Mach-O"; then
-            XRAY_BIN="${cand}"
-            break
-        fi
-    done
-    if [[ -z "${XRAY_BIN}" ]] && command -v xray &>/dev/null; then
-        CMD_XRAY="$(command -v xray)"
-        if file -b "${CMD_XRAY}" | grep -q "Mach-O"; then
-            XRAY_BIN="${CMD_XRAY}"
-        fi
+XRAY_BIN=""
+for cand in "${SCRIPT_DIR}/bin/vpnguard-xray" /opt/homebrew/bin/xray /usr/local/bin/xray /opt/homebrew/opt/xray/bin/xray /usr/local/opt/xray/bin/xray; do
+    if [[ -f "${cand}" ]] && file -b "${cand}" | grep -q "Mach-O"; then
+        XRAY_BIN="${cand}"
+        break
     fi
-    if [[ -z "${XRAY_BIN}" && "${TARGET_USER}" != "root" ]]; then
-        echo -e "    ${C_YELLOW}[i] Attempting to install xray via Homebrew...${C_RESET}"
-        if su - "${TARGET_USER}" -c "command -v brew &>/dev/null && brew install xray"; then
-            for cand in /opt/homebrew/bin/xray /usr/local/bin/xray; do
-                if [[ -f "${cand}" ]] && file -b "${cand}" | grep -q "Mach-O"; then
-                    XRAY_BIN="${cand}"
-                    break
-                fi
-            done
-        fi
+done
+if [[ -z "${XRAY_BIN}" ]] && command -v xray &>/dev/null; then
+    CMD_XRAY="$(command -v xray)"
+    if file -b "${CMD_XRAY}" | grep -q "Mach-O"; then
+        XRAY_BIN="${CMD_XRAY}"
     fi
-    if [[ -n "${XRAY_BIN}" ]]; then
-        cp -f "${XRAY_BIN}" /usr/local/libexec/vpnguard-xray
-        chown root:wheel /usr/local/libexec/vpnguard-xray
-        chmod 755 /usr/local/libexec/vpnguard-xray
-        xattr -c /usr/local/libexec/vpnguard-xray 2>/dev/null || true
-        codesign --force -s - /usr/local/libexec/vpnguard-xray 2>/dev/null || true
-        echo -e "    ${C_GREEN}✓ Installed /usr/local/libexec/vpnguard-xray (root:wheel 755)${C_RESET}"
+fi
+
+INSTALLED_XRAY="/usr/local/libexec/vpnguard-xray"
+XRAY_HASH_FILE="/usr/local/etc/vpnguard/xray.sha256"
+HAS_INSTALLED_XRAY=0
+if [[ -f "${INSTALLED_XRAY}" ]] && file -b "${INSTALLED_XRAY}" | grep -q "Mach-O"; then
+    HAS_INSTALLED_XRAY=1
+fi
+
+if [[ -z "${XRAY_BIN}" && "${HAS_INSTALLED_XRAY}" -eq 0 && "${TARGET_USER}" != "root" ]]; then
+    echo -e "    ${C_YELLOW}[i] Attempting to install xray via Homebrew...${C_RESET}"
+    if su - "${TARGET_USER}" -c "command -v brew &>/dev/null && brew install xray"; then
+        for cand in /opt/homebrew/bin/xray /usr/local/bin/xray; do
+            if [[ -f "${cand}" ]] && file -b "${cand}" | grep -q "Mach-O"; then
+                XRAY_BIN="${cand}"
+                break
+            fi
+        done
+    fi
+fi
+
+if [[ -n "${XRAY_BIN}" ]]; then
+    CAND_XRAY_HASH="$(shasum -a 256 "${XRAY_BIN}" | awk '{print $1}')"
+    SAVED_XRAY_HASH=""
+    if [[ -f "${XRAY_HASH_FILE}" ]]; then
+        SAVED_XRAY_HASH="$(tr -d '[:space:]' < "${XRAY_HASH_FILE}" 2>/dev/null || true)"
+    fi
+    INSTALLED_XRAY_HASH=""
+    if [[ "${HAS_INSTALLED_XRAY}" -eq 1 ]]; then
+        INSTALLED_XRAY_HASH="$(shasum -a 256 "${INSTALLED_XRAY}" | awk '{print $1}')"
+    fi
+
+    if [[ "${HAS_INSTALLED_XRAY}" -eq 0 || ( "${CAND_XRAY_HASH}" != "${SAVED_XRAY_HASH}" && "${CAND_XRAY_HASH}" != "${INSTALLED_XRAY_HASH}" ) ]]; then
+        XRAY_TMP="$(mktemp "/usr/local/libexec/.vpnguard-xray.XXXXXX")"
+        cp -f "${XRAY_BIN}" "${XRAY_TMP}"
+        chown root:wheel "${XRAY_TMP}"
+        chmod 755 "${XRAY_TMP}"
+        xattr -c "${XRAY_TMP}" 2>/dev/null || true
+        codesign --force -s - "${XRAY_TMP}" 2>/dev/null || true
+        mv -f "${XRAY_TMP}" "${INSTALLED_XRAY}"
+        printf '%s\n' "${CAND_XRAY_HASH}" > "${XRAY_HASH_FILE}"
+        chown root:wheel "${XRAY_HASH_FILE}"
+        chmod 644 "${XRAY_HASH_FILE}"
+        echo -e "    ${C_GREEN}✓ Installed/updated ${INSTALLED_XRAY} from ${XRAY_BIN} (root:wheel 755)${C_RESET}"
     else
-        echo -e "    ${C_RED}[!] Error: Could not locate Mach-O binary for xray!${C_RESET}"
-        exit 1
+        chown root:wheel "${INSTALLED_XRAY}"
+        chmod 755 "${INSTALLED_XRAY}"
+        echo -e "    ${C_GREEN}✓ Verified up-to-date Mach-O binary at ${INSTALLED_XRAY} (root:wheel 755)${C_RESET}"
     fi
+elif [[ "${HAS_INSTALLED_XRAY}" -eq 1 ]]; then
+    chown root:wheel "${INSTALLED_XRAY}"
+    chmod 755 "${INSTALLED_XRAY}"
+    echo -e "    ${C_GREEN}✓ Preserved existing Mach-O binary at ${INSTALLED_XRAY} (root:wheel 755)${C_RESET}"
+else
+    echo -e "    ${C_RED}[!] Error: Could not locate Mach-O binary for xray!${C_RESET}"
+    exit 1
 fi
 
 # Secret-bearing files (xray.json, servers.json, api_secret, sing-box.json) are created under umask 077
@@ -208,12 +238,27 @@ if [[ -z "${SINGBOX_BIN}" ]]; then
 fi
 
 if [[ -n "${SINGBOX_BIN}" && -f "${SINGBOX_BIN}" ]] && file -b "${SINGBOX_BIN}" | grep -q "Mach-O"; then
-    cp -f "${SINGBOX_BIN}" /usr/local/libexec/vpnguard-singbox
-    chown root:wheel /usr/local/libexec/vpnguard-singbox
-    chmod 755 /usr/local/libexec/vpnguard-singbox
-    xattr -c /usr/local/libexec/vpnguard-singbox 2>/dev/null || true
-    codesign --force -s - /usr/local/libexec/vpnguard-singbox 2>/dev/null || true
-    echo -e "    ${C_GREEN}✓ Installed Mach-O /usr/local/libexec/vpnguard-singbox (root:wheel 755)${C_RESET}"
+    SB_VER_RAW="$("${SINGBOX_BIN}" version 2>/dev/null | head -n 1 || true)"
+    SB_VER="$(printf '%s\n' "${SB_VER_RAW}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
+    if [[ -z "${SB_VER}" ]]; then
+        echo -e "${C_RED}[!] Error: Could not determine sing-box version from '${SINGBOX_BIN}' (got: '${SB_VER_RAW}'). Minimum required: sing-box >= 1.12.${C_RESET}" >&2
+        exit 1
+    fi
+    SB_MAJOR="${SB_VER%%.*}"
+    SB_REST="${SB_VER#*.}"
+    SB_MINOR="${SB_REST%%.*}"
+    if (( 10#${SB_MAJOR} < 1 || (10#${SB_MAJOR} == 1 && 10#${SB_MINOR} < 12) )); then
+        echo -e "${C_RED}[!] Error: Unsupported sing-box version ${SB_VER} at ${SINGBOX_BIN}. VPNGuard 3.0 requires sing-box >= 1.12 (please run: brew upgrade sing-box).${C_RESET}" >&2
+        exit 1
+    fi
+    SINGBOX_TMP="$(mktemp "/usr/local/libexec/.vpnguard-singbox.XXXXXX")"
+    cp -f "${SINGBOX_BIN}" "${SINGBOX_TMP}"
+    chown root:wheel "${SINGBOX_TMP}"
+    chmod 755 "${SINGBOX_TMP}"
+    xattr -c "${SINGBOX_TMP}" 2>/dev/null || true
+    codesign --force -s - "${SINGBOX_TMP}" 2>/dev/null || true
+    mv -f "${SINGBOX_TMP}" /usr/local/libexec/vpnguard-singbox
+    echo -e "    ${C_GREEN}✓ Installed Mach-O /usr/local/libexec/vpnguard-singbox v${SB_VER} (root:wheel 755)${C_RESET}"
 else
     echo -e "${C_RED}[!] Error: Could not locate genuine Mach-O sing-box binary!${C_RESET}"
     exit 1
@@ -308,8 +353,9 @@ for nw_cand in \
         break
     fi
 done
+ARCH="${VPNGUARD_ARCH:-$(uname -m)}"
 if [[ -z "${NETWATCH_SRC}" && -f "${SCRIPT_DIR}/app/VPNGuardApp/Package.swift" ]] && command -v swift &>/dev/null; then
-    swift build --package-path "${SCRIPT_DIR}/app/VPNGuardApp" -c release --arch arm64 --product vpnguard-netwatch >/dev/null 2>&1 || true
+    swift build --package-path "${SCRIPT_DIR}/app/VPNGuardApp" -c release --arch "${ARCH}" --product vpnguard-netwatch >/dev/null 2>&1 || true
     if [[ -x "${SCRIPT_DIR}/app/VPNGuardApp/.build/release/vpnguard-netwatch" ]]; then
         NETWATCH_SRC="${SCRIPT_DIR}/app/VPNGuardApp/.build/release/vpnguard-netwatch"
     fi
@@ -403,7 +449,7 @@ find /usr/local/share/vpnguard -type f \( -name '*.sh' -o -name 'vpnguard-browse
 if [[ "${BACKEND_ONLY}" -eq 1 && -f "${SCRIPT_DIR}/libexec/vpnguard-exec" ]] && file -b "${SCRIPT_DIR}/libexec/vpnguard-exec" | grep -q "Mach-O"; then
     cp -f "${SCRIPT_DIR}/libexec/vpnguard-exec" /usr/local/bin/vpnguard-exec
 elif xcode-select -p &>/dev/null && command -v clang &>/dev/null && [[ -f "${SCRIPT_DIR}/src/vpnguard_exec.c" ]]; then
-    clang -Wall -Wextra -Werror -O2 -o /usr/local/bin/vpnguard-exec "${SCRIPT_DIR}/src/vpnguard_exec.c"
+    clang -Wall -Wextra -Werror -O2 -arch "${ARCH}" -o /usr/local/bin/vpnguard-exec "${SCRIPT_DIR}/src/vpnguard_exec.c"
 elif [[ -f "${SCRIPT_DIR}/libexec/vpnguard-exec" ]] && file -b "${SCRIPT_DIR}/libexec/vpnguard-exec" | grep -q "Mach-O"; then
     cp -f "${SCRIPT_DIR}/libexec/vpnguard-exec" /usr/local/bin/vpnguard-exec
 elif [[ -f "${SCRIPT_DIR}/bin/vpnguard-exec" ]] && file -b "${SCRIPT_DIR}/bin/vpnguard-exec" | grep -q "Mach-O"; then
@@ -425,7 +471,10 @@ chmod 755 /usr/local/bin/vpnguard-browser
 
 mkdir -p /etc/sudoers.d
 SUDOERS_FILE="/etc/sudoers.d/vpnguard"
-cat << 'EOF' > "${SUDOERS_FILE}"
+SUDOERS_TMP="$(mktemp "/etc/sudoers.d/.vpnguard.tmp.XXXXXX")"
+chown root:wheel "${SUDOERS_TMP}"
+chmod 440 "${SUDOERS_TMP}"
+cat << 'EOF' > "${SUDOERS_TMP}"
 # VPNGuard administrative maintenance rules (strict exact-match, zero wildcards)
 Defaults:%admin env_reset
 %admin ALL=(ALL) NOPASSWD: /sbin/pfctl -s info, /sbin/pfctl -sr, /sbin/pfctl -a vpnguard -s rules, /sbin/pfctl -a vpnguard -s rules -v, /sbin/pfctl -a vpnguard/egress -s rules
@@ -456,12 +505,13 @@ Defaults:%admin env_reset
     /usr/local/bin/vpnguard test --json, \
     /usr/local/bin/vpnguard logs --json
 EOF
-chmod 440 "${SUDOERS_FILE}"
-if visudo -c -f "${SUDOERS_FILE}" &>/dev/null; then
+chmod 440 "${SUDOERS_TMP}"
+if visudo -cf "${SUDOERS_TMP}" &>/dev/null; then
+    mv -f "${SUDOERS_TMP}" "${SUDOERS_FILE}"
     echo -e "    ${C_GREEN}✓ Installed /etc/sudoers.d/vpnguard (strict, no wildcards)${C_RESET}"
 else
-    echo -e "    ${C_RED}[!] Warning: visudo check failed, removing sudoers file${C_RESET}"
-    rm -f "${SUDOERS_FILE}"
+    echo -e "    ${C_RED}[!] Error: visudo check failed; leaving existing sudoers untouched${C_RESET}" >&2
+    rm -f "${SUDOERS_TMP}"
     exit 1
 fi
 
@@ -492,6 +542,7 @@ elif [[ "${HAS_TEMPLATE_UUID}" -eq 1 ]]; then
     chmod 644 "${DESIRED_STATE_FILE}"
     launchctl disable system/com.vpnguard.pf 2>/dev/null || true
     launchctl disable system/com.vpnguard.singbox 2>/dev/null || true
+    launchctl disable system/com.vpnguard.xray 2>/dev/null || true
     launchctl bootout system/com.vpnguard.pf 2>/dev/null || true
     launchctl bootout system/com.vpnguard.singbox 2>/dev/null || true
     launchctl bootout system/com.vpnguard.xray 2>/dev/null || true
@@ -501,8 +552,10 @@ elif [[ "${EXISTING_DESIRED_STATE}" == "off" ]]; then
     echo -e "${C_BOLD}[9/9] Respecting desired_state=off; leaving Kill-Switch disarmed...${C_RESET}"
     launchctl disable system/com.vpnguard.pf 2>/dev/null || true
     launchctl disable system/com.vpnguard.singbox 2>/dev/null || true
+    launchctl disable system/com.vpnguard.xray 2>/dev/null || true
     launchctl bootout system/com.vpnguard.pf 2>/dev/null || true
     launchctl bootout system/com.vpnguard.singbox 2>/dev/null || true
+    launchctl bootout system/com.vpnguard.xray 2>/dev/null || true
 else
     echo -e "${C_BOLD}[9/9] Bootstrapping daemons and arming Fail-Closed PF Kill-Switch...${C_RESET}"
     printf 'on\n' > "${DESIRED_STATE_FILE}"

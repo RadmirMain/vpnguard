@@ -290,8 +290,12 @@ public struct LanAllowSectionCard: View {
     private func submitHost() {
         let ip = trimmedIP
         let label = newLabel
-        newIP = ""
-        newLabel = ""
-        Task { await vm.addLanAllowHost(ip: ip, label: label) }
+        Task {
+            let added = await vm.addLanAllowHost(ip: ip, label: label)
+            if added {
+                newIP = ""
+                newLabel = ""
+            }
+        }
     }
 }

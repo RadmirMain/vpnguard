@@ -16,6 +16,7 @@ public struct TrafficMonitorView: View {
     @State private var frozenConnections: [ClashConnection] = []
     @State private var cachedFilteredConnections: [ClashConnection] = []
     @State private var cachedGroupedEntries: [GroupedTrafficEntry] = []
+    @State private var aggregationTask: Task<Void, Never>? = nil
 
     public init(vm: VPNGuardViewModel) {
         self.vm = vm
@@ -23,13 +24,21 @@ public struct TrafficMonitorView: View {
 
     private func recomputeConnectionLists() {
         let source = isHoveringList ? frozenConnections : monitor.connections
-        let result = TrafficAggregator.aggregate(
-            connections: source,
-            filter: selectedFilter,
-            searchQuery: searchText
-        )
-        cachedFilteredConnections = result.filtered
-        cachedGroupedEntries = result.grouped
+        let filter = selectedFilter
+        let query = searchText
+        aggregationTask?.cancel()
+        aggregationTask = Task {
+            let result = await TrafficAggregator.aggregateAsync(
+                connections: source,
+                filter: filter,
+                searchQuery: query
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                cachedFilteredConnections = result.filtered
+                cachedGroupedEntries = result.grouped
+            }
+        }
     }
 
     private var headerSubtitle: String {
@@ -133,6 +142,8 @@ public struct TrafficMonitorView: View {
             recomputeConnectionLists()
         }
         .onDisappear {
+            aggregationTask?.cancel()
+            aggregationTask = nil
             monitor.stopMonitoring()
         }
         .onChange(of: monitor.connectionsVersion) { _, _ in
@@ -294,7 +305,10 @@ public struct TrafficMonitorView: View {
 
             if !monitor.isConnected && monitor.connections.isEmpty && monitor.lastError == nil {
                 VGCard(padding: VGTokens.Spacing.cardPadding) {
-                    VGLoadingStateView("Подключение к Clash API (sing-box)…")
+                    VGLoadingStateView(
+                        "Подключение к Clash API (sing-box)…",
+                        paused: !vm.isProtectionActive || !monitor.isMonitoring
+                    )
                 }
             } else if let err = monitor.lastError, monitor.connections.isEmpty {
                 VGErrorBanner(

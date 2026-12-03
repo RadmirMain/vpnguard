@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import OSLog
+import UserNotifications
 
 public enum VPNGuardError: LocalizedError {
     case commandFailed(String)
@@ -19,7 +20,7 @@ public enum VPNGuardError: LocalizedError {
 public final class VPNGuardService {
     public static let shared = VPNGuardService()
 
-    private let executor = CLIExecutor.shared
+    private let executor: any CLIExecuting
     private let jsonDecoder = JSONDecoder()
     private let jsonEncoder: JSONEncoder = {
         let enc = JSONEncoder()
@@ -27,7 +28,9 @@ public final class VPNGuardService {
         return enc
     }()
 
-    private init() {}
+    internal init(executor: any CLIExecuting = CLIExecutor.shared) {
+        self.executor = executor
+    }
 
     // MARK: - Native Local Helpers (No sudo)
     public func isUtunInterfaceUp(name: String = "utun99") -> Bool {
@@ -417,7 +420,18 @@ public final class VPNGuardService {
         return (false, nil, lastError ?? "Tunnel health probe failed")
     }
 
-    public func sendUserNotification(title: String, message: String) {
+    internal static var canUseUserNotificationCenter: Bool {
+        guard NSClassFromString("XCTestCase") == nil else { return false }
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension.lowercased() == "app" else { return false }
+        guard let bundleId = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bundleId.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    private static func postOsascriptNotification(title: String, message: String) {
         DispatchQueue.global(qos: .utility).async {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -430,6 +444,35 @@ public final class VPNGuardService {
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try? process.run()
+        }
+    }
+
+    public func sendUserNotification(title: String, message: String) {
+        guard NSClassFromString("XCTestCase") == nil else { return }
+        if Self.canUseUserNotificationCenter {
+            let center = UNUserNotificationCenter.current()
+            center.requestAuthorization(options: [.alert, .sound]) { granted, authError in
+                guard granted, authError == nil else {
+                    Self.postOsascriptNotification(title: title, message: message)
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = message
+                content.sound = .default
+                let request = UNNotificationRequest(
+                    identifier: UUID().uuidString,
+                    content: content,
+                    trigger: nil
+                )
+                center.add(request) { addError in
+                    if addError != nil {
+                        Self.postOsascriptNotification(title: title, message: message)
+                    }
+                }
+            }
+        } else {
+            Self.postOsascriptNotification(title: title, message: message)
         }
     }
 

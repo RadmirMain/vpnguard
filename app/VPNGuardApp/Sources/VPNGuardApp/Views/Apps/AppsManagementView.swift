@@ -58,6 +58,21 @@ public struct AppsManagementView: View {
                 .padding(.horizontal, VGTokens.Spacing.pagePadding)
                 .padding(.top, 12)
 
+            HStack(alignment: .top, spacing: VGPrimitives.Space.s8) {
+                Image(systemName: "info.circle")
+                    .font(VGTokens.Typography.captionEmphasis)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                    .accessibilityHidden(true)
+
+                Text("На macOS системные приложения резолвят домены через общий демон mDNSResponder, поэтому правила приложений гарантированно управляют маршрутизацией трафика (и прямым DNS-клиентом приложения, если он встроен). Для разделения DNS по сайтам используйте вкладку «Сайты и домены».")
+                    .font(VGTokens.Typography.caption)
+                    .foregroundStyle(VGTokens.Colors.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, VGTokens.Spacing.pagePadding)
+            .padding(.top, VGPrimitives.Space.s8)
+
             if vm.rules.apps.isEmpty {
                 VGEmptyStateView(
                     icon: "app.badge.checkmark",

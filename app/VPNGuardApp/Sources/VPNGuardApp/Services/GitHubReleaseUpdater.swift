@@ -422,7 +422,7 @@ public final class GitHubReleaseUpdater: ObservableObject {
 
             // 4. Atomic replacement with backup & bounded 10s PID wait, relaunch without -n
             installStage = .relaunching
-            Self.replaceAndRelaunch(stagedAppPath: applicationsStaging)
+            _ = replaceAndRelaunch(stagedAppPath: applicationsStaging)
         } catch {
             installStage = .failed(error.localizedDescription)
             try? FileManager.default.removeItem(at: tempRoot)
@@ -445,17 +445,84 @@ public final class GitHubReleaseUpdater: ObservableObject {
     }
 
     nonisolated public static func compareSemanticVersions(_ lhs: String, _ rhs: String) -> Int {
-        let lParts = lhs.split(separator: ".").compactMap { Int($0) }
-        let rParts = rhs.split(separator: ".").compactMap { Int($0) }
-        let count = max(lParts.count, rParts.count)
-        for i in 0..<count {
-            let l = i < lParts.count ? lParts[i] : 0
-            let r = i < rParts.count ? rParts[i] : 0
+        let lParsed = parseSemVer(lhs)
+        let rParsed = parseSemVer(rhs)
+
+        let coreCount = max(lParsed.core.count, rParsed.core.count)
+        for i in 0..<coreCount {
+            let l = i < lParsed.core.count ? lParsed.core[i] : 0
+            let r = i < rParsed.core.count ? rParsed.core[i] : 0
             if l != r {
                 return l > r ? 1 : -1
             }
         }
-        return 0
+
+        // SemVer 2.0.0 §11.3: a pre-release version has lower precedence than a normal version.
+        switch (lParsed.prerelease, rParsed.prerelease) {
+        case (nil, nil):
+            return 0
+        case (.some, nil):
+            return -1
+        case (nil, .some):
+            return 1
+        case (.some(let lPre), .some(let rPre)):
+            let lIds = lPre.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            let rIds = rPre.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            let minCount = min(lIds.count, rIds.count)
+            for i in 0..<minCount {
+                let cmp = comparePrereleaseIdentifier(lIds[i], rIds[i])
+                if cmp != 0 {
+                    return cmp
+                }
+            }
+            if lIds.count == rIds.count {
+                return 0
+            }
+            return lIds.count > rIds.count ? 1 : -1
+        }
+    }
+
+    nonisolated private static func parseSemVer(_ raw: String) -> (core: [Int], prerelease: String?) {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let first = cleaned.first, first == "v" || first == "V" {
+            cleaned.removeFirst()
+        }
+        // Ignore build metadata (+...) per SemVer 2.0.0 §10.
+        if let plusIdx = cleaned.firstIndex(of: "+") {
+            cleaned = String(cleaned[..<plusIdx])
+        }
+        let coreStr: String
+        let prerelease: String?
+        if let dashIdx = cleaned.firstIndex(of: "-") {
+            coreStr = String(cleaned[..<dashIdx])
+            let pre = String(cleaned[cleaned.index(after: dashIdx)...])
+            prerelease = pre.isEmpty ? nil : pre
+        } else {
+            coreStr = cleaned
+            prerelease = nil
+        }
+        let core = coreStr.split(separator: ".").map { Int($0) ?? 0 }
+        return (core, prerelease)
+    }
+
+    nonisolated private static func comparePrereleaseIdentifier(_ lhs: String, _ rhs: String) -> Int {
+        if lhs == rhs { return 0 }
+        let lIsNum = !lhs.isEmpty && lhs.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+        let rIsNum = !rhs.isEmpty && rhs.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+        if lIsNum && rIsNum {
+            let lTrim = String(lhs.drop(while: { $0 == "0" }))
+            let rTrim = String(rhs.drop(while: { $0 == "0" }))
+            if lTrim.count != rTrim.count {
+                return lTrim.count > rTrim.count ? 1 : -1
+            }
+            if lTrim == rTrim { return 0 }
+            return lTrim > rTrim ? 1 : -1
+        }
+        // Numeric identifiers always have lower precedence than non-numeric identifiers.
+        if lIsNum != rIsNum {
+            return lIsNum ? -1 : 1
+        }
+        return lhs > rhs ? 1 : -1
     }
 
     nonisolated private static func runProcess(_ executable: String, args: [String]) -> Int32 {
@@ -473,31 +540,54 @@ public final class GitHubReleaseUpdater: ObservableObject {
         }
     }
 
-    private static func replaceAndRelaunch(stagedAppPath: String) {
+    @discardableResult
+    internal func replaceAndRelaunch(
+        stagedAppPath: String,
+        nohupPath: String = "/usr/bin/nohup",
+        terminateOnSuccess: Bool = true
+    ) -> Bool {
         let pid = ProcessInfo.processInfo.processIdentifier
         let targetApp = "/Applications/VPNGuard.app"
         let backupApp = "/Applications/.VPNGuard.app.backup.\(pid)"
         let script = """
+        set -euo pipefail
+        OLD_PID="$1"
+        TARGET_APP="$2"
+        BACKUP_APP="$3"
+        STAGED_APP="$4"
+        SWAP_COMPLETED=0
+
+        rollback_on_exit() {
+            if [[ "${SWAP_COMPLETED}" -eq 0 && ! -d "${TARGET_APP}" && -d "${BACKUP_APP}" ]]; then
+                mv "${BACKUP_APP}" "${TARGET_APP}" 2>/dev/null || true
+            fi
+            rm -rf "${STAGED_APP}" 2>/dev/null || true
+        }
+        trap rollback_on_exit EXIT
+
         for _ in $(seq 1 100); do
-            kill -0 \(pid) 2>/dev/null || break
+            kill -0 "${OLD_PID}" 2>/dev/null || break
             sleep 0.1
         done
-        if kill -0 \(pid) 2>/dev/null; then
-            kill -9 \(pid) 2>/dev/null || true
+        if kill -0 "${OLD_PID}" 2>/dev/null; then
+            kill -9 "${OLD_PID}" 2>/dev/null || true
             sleep 0.2
         fi
-        rm -rf "\(backupApp)"
-        if [ -d "\(targetApp)" ]; then
-            mv "\(targetApp)" "\(backupApp)" || { rm -rf "\(stagedAppPath)"; exit 1; }
-        fi
-        if mv "\(stagedAppPath)" "\(targetApp)"; then
-            rm -rf "\(backupApp)"
-        else
-            [ -d "\(backupApp)" ] && mv "\(backupApp)" "\(targetApp)"
-            rm -rf "\(stagedAppPath)"
+        rm -rf "${BACKUP_APP}"
+        if [[ ! -x "${STAGED_APP}/Contents/MacOS/VPNGuardApp" ]]; then
             exit 1
         fi
-        open "\(targetApp)"
+        if [[ -d "${TARGET_APP}" ]]; then
+            mv "${TARGET_APP}" "${BACKUP_APP}"
+        fi
+        if mv "${STAGED_APP}" "${TARGET_APP}"; then
+            SWAP_COMPLETED=1
+            rm -rf "${BACKUP_APP}"
+        else
+            [[ -d "${BACKUP_APP}" ]] && mv "${BACKUP_APP}" "${TARGET_APP}" || true
+            exit 1
+        fi
+        open "${TARGET_APP}"
         """
         let logDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/VPNGuard")
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
@@ -506,18 +596,31 @@ public final class GitHubReleaseUpdater: ObservableObject {
             FileManager.default.createFile(atPath: logPath, contents: nil)
             return FileHandle(forWritingAtPath: logPath)
         }()
+        defer {
+            try? logHandle?.close()
+        }
         try? logHandle?.truncate(atOffset: 0)
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-        proc.arguments = ["/bin/bash", "-c", script]
+        proc.executableURL = URL(fileURLWithPath: nohupPath)
+        proc.arguments = ["/bin/bash", "-c", script, "_", "\(pid)", targetApp, backupApp, stagedAppPath]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = logHandle ?? FileHandle.nullDevice
         proc.standardError = logHandle ?? FileHandle.nullDevice
-        try? proc.run()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            NSApp.terminate(nil)
+        do {
+            try proc.run()
+        } catch {
+            try? FileManager.default.removeItem(atPath: stagedAppPath)
+            installStage = .failed("Не удалось запустить замену приложения: \(error.localizedDescription)")
+            return false
         }
+
+        if terminateOnSuccess {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                NSApp.terminate(nil)
+            }
+        }
+        return true
     }
 }

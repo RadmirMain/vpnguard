@@ -3,34 +3,71 @@ import Foundation
 public struct ServerProfile: Codable, Identifiable, Equatable {
     public let id: String
     public let name: String
+    public let `protocol`: String
     public let host: String
     public let port: Int
     public let transport: String
     public let security: String
     public let sni: String?
     public let flow: String?
+    public let allowInsecure: Bool
     public let isActive: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case `protocol` = "protocol"
+        case host
+        case port
+        case transport
+        case security
+        case sni
+        case flow
+        case allowInsecure
+        case isActive
+    }
 
     public init(
         id: String,
         name: String,
+        protocol: String = "vless",
         host: String,
         port: Int,
         transport: String,
         security: String,
         sni: String? = nil,
         flow: String? = nil,
+        allowInsecure: Bool = false,
         isActive: Bool = false
     ) {
         self.id = id
         self.name = name
+        let cleanProto = `protocol`.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.protocol = cleanProto.isEmpty ? "vless" : cleanProto
         self.host = host
         self.port = port
         self.transport = transport
         self.security = security
         self.sni = sni
         self.flow = flow
+        self.allowInsecure = allowInsecure
         self.isActive = isActive
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        let rawProto = try container.decodeIfPresent(String.self, forKey: .protocol)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.protocol = rawProto.isEmpty ? "vless" : rawProto
+        self.host = try container.decode(String.self, forKey: .host)
+        self.port = try container.decode(Int.self, forKey: .port)
+        self.transport = try container.decode(String.self, forKey: .transport)
+        self.security = try container.decode(String.self, forKey: .security)
+        self.sni = try container.decodeIfPresent(String.self, forKey: .sni)
+        self.flow = try container.decodeIfPresent(String.self, forKey: .flow)
+        self.allowInsecure = try container.decodeIfPresent(Bool.self, forKey: .allowInsecure) ?? false
+        self.isActive = try container.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
     }
 }
 
@@ -67,12 +104,36 @@ public struct UpdateCheckResult: Codable, Equatable {
 
 public struct VlessParsedPreview: Equatable {
     public let name: String
+    public let `protocol`: String
     public let host: String
     public let port: Int
     public let transport: String
     public let security: String
     public let sni: String
     public let flow: String
+    public let allowInsecure: Bool
+
+    public init(
+        name: String,
+        protocol: String = "vless",
+        host: String,
+        port: Int,
+        transport: String,
+        security: String,
+        sni: String,
+        flow: String,
+        allowInsecure: Bool = false
+    ) {
+        self.name = name
+        self.protocol = `protocol`
+        self.host = host
+        self.port = port
+        self.transport = transport
+        self.security = security
+        self.sni = sni
+        self.flow = flow
+        self.allowInsecure = allowInsecure
+    }
 }
 
 public enum VlessParseError: LocalizedError, Equatable {
@@ -168,6 +229,8 @@ public enum VlessPreviewParser {
         let security = (params["security"] ?? "none").lowercased()
         let sni = params["sni"] ?? params["servername"] ?? host
         let flow = params["flow"] ?? ""
+        let allowInsecureVal = (params["allowinsecure"] ?? "0").lowercased()
+        let allowInsecure = (security == "tls") && ["1", "true", "yes"].contains(allowInsecureVal)
         let name = remark.isEmpty ? "\(host):\(port)" : remark
 
         if security == "reality" {
@@ -178,12 +241,14 @@ public enum VlessPreviewParser {
 
         return .success(VlessParsedPreview(
             name: name,
+            protocol: "vless",
             host: host,
             port: port,
             transport: transport,
             security: security,
             sni: sni,
-            flow: flow
+            flow: flow,
+            allowInsecure: allowInsecure
         ))
     }
 
@@ -209,20 +274,33 @@ public enum VlessPreviewParser {
             return .failure(.invalid("Не найден outbound прокси (vless/vmess/trojan/shadowsocks)"))
         }
 
+        let proto = ((proxyOut["protocol"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap { $0.isEmpty ? nil : $0 } ?? "vless"
         var host = ""
-        var port = 443
+        var rawPort: Any? = 443
         var flow = ""
 
         let settings = proxyOut["settings"] as? [String: Any] ?? [:]
         if let vnext = settings["vnext"] as? [[String: Any]], let firstV = vnext.first {
             host = (firstV["address"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            port = (firstV["port"] as? Int) ?? 443
+            rawPort = firstV["port"] ?? 443
             if let users = firstV["users"] as? [[String: Any]], let u = users.first {
                 flow = (u["flow"] as? String) ?? ""
             }
         } else if let servers = settings["servers"] as? [[String: Any]], let firstS = servers.first {
             host = (firstS["address"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            port = (firstS["port"] as? Int) ?? 443
+            rawPort = firstS["port"] ?? 443
+        }
+
+        let parsedPort: Int?
+        if let intPort = rawPort as? Int {
+            parsedPort = intPort
+        } else if let strPort = rawPort as? String {
+            parsedPort = Int(strPort.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            parsedPort = nil
+        }
+        guard let port = parsedPort, (1...65535).contains(port) else {
+            return .failure(.invalid("Некорректный порт (допустимо 1–65535)"))
         }
 
         guard !host.isEmpty else {
@@ -234,20 +312,30 @@ public enum VlessPreviewParser {
         let security = (stream["security"] as? String)?.lowercased() ?? "none"
 
         var sni = host
+        var allowInsecure = false
         if security == "reality", let r = stream["realitySettings"] as? [String: Any] {
             sni = (r["serverName"] as? String) ?? host
         } else if security == "tls", let t = stream["tlsSettings"] as? [String: Any] {
             sni = (t["serverName"] as? String) ?? host
+            if let boolVal = t["allowInsecure"] as? Bool {
+                allowInsecure = boolVal
+            } else if let intVal = t["allowInsecure"] as? Int {
+                allowInsecure = (intVal != 0)
+            } else if let strVal = (t["allowInsecure"] as? String)?.lowercased() {
+                allowInsecure = ["1", "true", "yes"].contains(strVal)
+            }
         }
 
         return .success(VlessParsedPreview(
             name: name,
+            protocol: proto,
             host: host,
             port: port,
             transport: transport,
             security: security,
             sni: sni,
-            flow: flow
+            flow: flow,
+            allowInsecure: allowInsecure
         ))
     }
 }

@@ -116,6 +116,7 @@ public final class ServerFailoverController: ObservableObject {
     }
 
     public func activateServer(id: String) async -> Bool {
+        guard activatingServerId == nil else { return false }
         activatingServerId = id
         defer { activatingServerId = nil }
 

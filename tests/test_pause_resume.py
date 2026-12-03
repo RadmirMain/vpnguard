@@ -123,19 +123,39 @@ class TestPauseResume(unittest.TestCase):
 
     def test_acquire_state_lock_is_reentrant_and_nonblocking_on_contention(self):
         import fcntl
+        import threading
         with tempfile.TemporaryDirectory() as tmpdir:
             lock_path = os.path.join(tmpdir, "state.lock")
             with mock.patch.object(vg_system, "RUN_DIR", tmpdir), \
                  mock.patch.object(vg_system, "STATE_LOCK_PATH", lock_path), \
-                 mock.patch.object(vg_system, "_STATE_LOCK_DEPTH", 0), \
+                 mock.patch.object(vg_system, "_STATE_LOCK_DEPTH", threading.local()), \
                  mock.patch.object(vg_system, "_STATE_LOCK_FD", None):
                 with vpnguard.acquire_state_lock(timeout=1.0):
-                    self.assertEqual(vg_system._STATE_LOCK_DEPTH, 1)
-                    # Nested re-entrant acquisition must succeed without deadlock
+                    self.assertEqual(vg_system._get_state_lock_depth(), 1)
+                    # Nested re-entrant acquisition on the SAME thread must succeed without deadlock
                     with vpnguard.acquire_state_lock(timeout=0.1):
-                        self.assertEqual(vg_system._STATE_LOCK_DEPTH, 2)
-                    self.assertEqual(vg_system._STATE_LOCK_DEPTH, 1)
-                self.assertEqual(vg_system._STATE_LOCK_DEPTH, 0)
+                        self.assertEqual(vg_system._get_state_lock_depth(), 2)
+                    self.assertEqual(vg_system._get_state_lock_depth(), 1)
+
+                    # Another thread in the SAME process MUST NOT treat _STATE_LOCK_DEPTH as re-entrant
+                    worker_outcome = {}
+
+                    def other_thread_attempt():
+                        worker_outcome["initial_depth"] = vg_system._get_state_lock_depth()
+                        try:
+                            with vpnguard.acquire_state_lock(timeout=0.12):
+                                worker_outcome["acquired"] = True
+                        except TimeoutError:
+                            worker_outcome["timed_out"] = True
+
+                    t = threading.Thread(target=other_thread_attempt)
+                    t.start()
+                    t.join(timeout=2.0)
+                    self.assertEqual(worker_outcome.get("initial_depth"), 0)
+                    self.assertTrue(worker_outcome.get("timed_out"))
+                    self.assertFalse(worker_outcome.get("acquired", False))
+
+                self.assertEqual(vg_system._get_state_lock_depth(), 0)
                 self.assertIsNone(vg_system._STATE_LOCK_FD)
 
                 # External LOCK_EX must trigger TimeoutError cleanly
@@ -151,7 +171,107 @@ class TestPauseResume(unittest.TestCase):
 
                 # Lock is acquirable again after contention clears
                 with vpnguard.acquire_state_lock(timeout=0.5):
-                    self.assertEqual(vg_system._STATE_LOCK_DEPTH, 1)
+                    self.assertEqual(vg_system._get_state_lock_depth(), 1)
+
+    def test_cmd_off_stops_and_disables_xray_and_cmd_on_reenables(self):
+        enabled_calls = []
+        run_cmds = []
+
+        def fake_set_enabled(svc, flag):
+            enabled_calls.append((svc, flag))
+
+        def fake_run(cmd, **kwargs):
+            run_cmds.append(cmd)
+            return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+        with mock.patch("os.geteuid", return_value=0), \
+             mock.patch.object(vg_lifecycle, "acquire_state_lock"), \
+             mock.patch.object(vg_lifecycle, "_clear_pause_state"), \
+             mock.patch.object(vg_lifecycle, "write_desired_state") as wd_mock, \
+             mock.patch.object(vg_lifecycle, "_set_launchd_service_enabled", side_effect=fake_set_enabled), \
+             mock.patch.object(vg_lifecycle, "get_singbox_process_status", return_value={"running": False, "pid": None}), \
+             mock.patch.object(vg_lifecycle, "get_xray_process_status", return_value={"running": False, "pid": None}), \
+             mock.patch.object(vg_lifecycle, "restore_system_dns", return_value=(True, "restored")), \
+             mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch("time.sleep"):
+            rc_off = vpnguard.cmd_off(argparse.Namespace())
+
+        self.assertEqual(rc_off, 0)
+        wd_mock.assert_called_once_with("off")
+        self.assertIn(("system/com.vpnguard.pf", False), enabled_calls)
+        self.assertIn(("system/com.vpnguard.singbox", False), enabled_calls)
+        self.assertIn(("system/com.vpnguard.xray", False), enabled_calls)
+        self.assertIn(["launchctl", "bootout", "system/com.vpnguard.singbox"], run_cmds)
+        self.assertIn(["launchctl", "bootout", "system/com.vpnguard.xray"], run_cmds)
+        self.assertIn(["pkill", "-9", "-x", "vpnguard-xray"], run_cmds)
+
+        # Verify cmd_on re-enables pf, xray, and singbox before starting them
+        import contextlib
+        on_enabled_calls = []
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.ExitStack() as stack:
+            sb_conf = os.path.join(tmpdir, "sing-box.json")
+            for cm in (
+                mock.patch("os.geteuid", return_value=0),
+                mock.patch.object(vg_lifecycle, "SINGBOX_CONF_PATH", sb_conf),
+                mock.patch.object(vg_lifecycle, "detect_conflicting_vpn_tunnels", return_value=[]),
+                mock.patch.object(vg_lifecycle, "detect_foreign_system_proxies", return_value=[]),
+                mock.patch.object(vg_lifecycle, "detect_foreign_dns_resolvers", return_value=([], [])),
+                mock.patch.object(vg_lifecycle, "_clear_pause_state"),
+                mock.patch.object(vg_lifecycle, "get_active_relay_endpoint", return_value=(["203.0.113.10"], 443)),
+                mock.patch.object(vg_lifecycle, "write_pf_egress_file"),
+                mock.patch.object(vg_lifecycle, "build_singbox_config", return_value={"route": {"final": "xray-upstream"}}),
+                mock.patch.object(vg_lifecycle, "sync_active_server_metadata"),
+                mock.patch.object(vg_lifecycle, "write_desired_state"),
+                mock.patch.object(vg_lifecycle, "rotate_log_if_needed"),
+                mock.patch.object(vg_lifecycle, "_kill_non_tunnel_pf_states"),
+                mock.patch.object(vg_lifecycle, "_set_launchd_service_enabled", side_effect=lambda s, f: on_enabled_calls.append((s, f))),
+                mock.patch.object(vg_lifecycle, "_launchctl_start_or_restart", return_value=(True, "")),
+                mock.patch.object(vg_lifecycle, "check_port_listening", return_value=True),
+                mock.patch.object(vg_lifecycle, "get_xray_process_status", return_value={"running": True, "pid": 111, "group": "889"}),
+                mock.patch.object(vg_lifecycle, "get_utun_status", return_value={"active": True, "interface": "utun99"}),
+                mock.patch.object(vg_lifecycle, "get_singbox_process_status", return_value={"running": True, "pid": 222}),
+                mock.patch.object(vg_lifecycle, "sync_system_dns", return_value=(True, "synced")),
+                mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stdout="", stderr="")),
+            ):
+                stack.enter_context(cm)
+            rc_on = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=True))
+
+        self.assertEqual(rc_on, 0)
+        self.assertEqual(
+            on_enabled_calls,
+            [
+                ("system/com.vpnguard.pf", True),
+                ("system/com.vpnguard.xray", True),
+                ("system/com.vpnguard.singbox", True),
+            ],
+        )
+
+    def test_singbox_tmp_cleaned_up_on_check_timeout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sb_conf = os.path.join(tmpdir, "sing-box.json")
+
+            def timeout_on_check(cmd, **kwargs):
+                if len(cmd) >= 2 and cmd[1] == "check":
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=10)
+                return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(vg_lifecycle, "SINGBOX_CONF_PATH", sb_conf), \
+                 mock.patch.object(vg_lifecycle, "detect_conflicting_vpn_tunnels", return_value=[]), \
+                 mock.patch.object(vg_lifecycle, "detect_foreign_system_proxies", return_value=[]), \
+                 mock.patch.object(vg_lifecycle, "detect_foreign_dns_resolvers", return_value=([], [])), \
+                 mock.patch.object(vg_lifecycle, "_clear_pause_state"), \
+                 mock.patch.object(vg_lifecycle, "get_active_relay_endpoint", return_value=(["203.0.113.10"], 443)), \
+                 mock.patch.object(vg_lifecycle, "write_pf_egress_file"), \
+                 mock.patch("subprocess.run", side_effect=timeout_on_check):
+                rc = vpnguard._cmd_on_locked(argparse.Namespace(force=False, fast=True, json=True))
+                self.assertEqual(rc, 1)
+                leftovers = [f for f in os.listdir(tmpdir) if ".tmp_" in f]
+                self.assertEqual(leftovers, [])
+
+                rc_rules = vpnguard._cmd_rules_apply_locked(dict(vpnguard.DEFAULT_RULES))
+                self.assertEqual(rc_rules, 1)
+                leftovers_rules = [f for f in os.listdir(tmpdir) if ".tmp_" in f]
+                self.assertEqual(leftovers_rules, [])
 
     def test_extract_non_tunnel_interface_ips_skips_loopback_utun_and_link_local(self):
         sample = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384

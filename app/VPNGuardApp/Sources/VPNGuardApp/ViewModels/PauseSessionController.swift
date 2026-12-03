@@ -70,9 +70,12 @@ public final class PauseSessionController: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            // Do not spawn `sudo vpnguard on` on willSleep: macOS freezes userland mid-command
+            // and causes state.lock contention on wake (handled by pause-watcher, vpnguard-netwatch, and didWake).
             Task { @MainActor [weak self] in
-                guard let self, self.isPauseActive else { return }
-                await self.resumeFromPauseNow()
+                guard let self else { return }
+                self.pauseExpirationTask?.cancel()
+                self.pauseExpirationTask = nil
             }
         }
 

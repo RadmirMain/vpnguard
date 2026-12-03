@@ -87,17 +87,23 @@ rm -rf /var/run/vpnguard
 rm -rf /var/db/vpnguard
 echo -e "    ${C_GREEN}✓ PF anchors flushed and removed${C_RESET}"
 
-# 3. Restore /etc/pf.conf
-echo -e "${C_BOLD}[4/7] Restoring /etc/pf.conf...${C_RESET}"
+# 3. Clean vpnguard anchor lines from /etc/pf.conf (never overwrite with stale .bak)
+echo -e "${C_BOLD}[4/7] Cleaning vpnguard anchor from /etc/pf.conf...${C_RESET}"
 PF_CONF="/etc/pf.conf"
-if [[ -f "${PF_CONF}.vpnguard.bak" ]]; then
-    cp "${PF_CONF}.vpnguard.bak" "${PF_CONF}"
-    rm -f "${PF_CONF}.vpnguard.bak"
-    echo -e "    ${C_GREEN}✓ Restored ${PF_CONF} from backup${C_RESET}"
-else
-    sed -i '' '/vpnguard/d' "${PF_CONF}" 2>/dev/null || true
-    echo -e "    ${C_GREEN}✓ Cleaned vpnguard lines from ${PF_CONF}${C_RESET}"
+if [[ -f "${PF_CONF}" ]]; then
+    PF_CONF_TMP="$(mktemp "${PF_CONF}.uninstall.XXXXXX")"
+    awk 'tolower($0) !~ /vpnguard/ { print }' "${PF_CONF}" > "${PF_CONF_TMP}"
+    if pfctl -n -f "${PF_CONF_TMP}" &>/dev/null; then
+        chmod 644 "${PF_CONF_TMP}"
+        chown root:wheel "${PF_CONF_TMP}" 2>/dev/null || true
+        mv -f "${PF_CONF_TMP}" "${PF_CONF}"
+        echo -e "    ${C_GREEN}✓ Cleaned vpnguard lines from ${PF_CONF}${C_RESET}"
+    else
+        rm -f "${PF_CONF_TMP}"
+        echo -e "    ${C_YELLOW}[!] Warning: pfctl syntax check failed on cleaned ${PF_CONF}; leaving ${PF_CONF} untouched${C_RESET}" >&2
+    fi
 fi
+rm -f "${PF_CONF}.vpnguard.bak"
 pfctl -f /etc/pf.conf 2>/dev/null || true
 
 # 4. Backup servers.json if present, then remove binaries, configs, logs and app
@@ -119,6 +125,7 @@ rm -f /usr/local/bin/vpnguard-browser
 rm -rf /usr/local/share/vpnguard
 rm -rf /usr/local/etc/vpnguard
 rm -f /var/log/vpnguard.log /var/log/vpnguard.log.1 \
+      /var/log/vpnguard-cli.log /var/log/vpnguard-cli.log.1 \
       /var/log/vpnguard-xray.log /var/log/vpnguard-xray.log.1 \
       /var/log/vpnguard-singbox.log /var/log/vpnguard-singbox.log.1 \
       /var/log/vpnguard-netwatch.log /var/log/vpnguard-netwatch.log.1

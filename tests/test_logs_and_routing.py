@@ -221,8 +221,7 @@ class TestLogsAndRouting(unittest.TestCase):
     def test_cmd_status_json_includes_decoupled_health_flags(self):
         import argparse, io, contextlib, time
         buf = io.StringIO()
-        with mock.patch.object(vg_diagnostics, "load_config", return_value={}), \
-             mock.patch.object(vg_diagnostics, "get_pf_status", return_value={"enabled": True, "anchor_loaded": True, "rules_count": 10, "blocked_packets": 3}), \
+        with mock.patch.object(vg_diagnostics, "get_pf_status", return_value={"enabled": True, "anchor_loaded": True, "rules_count": 10, "blocked_packets": 3}), \
              mock.patch.object(vg_diagnostics, "get_xray_process_status", return_value={"running": False, "pid": None, "group": None, "user": None}), \
              mock.patch.object(vg_diagnostics, "get_singbox_process_status", return_value={"running": False, "pid": None, "gid": None, "user": None}), \
              mock.patch.object(vg_diagnostics, "get_utun_status", return_value={"active": False, "interface": None}), \
@@ -235,18 +234,17 @@ class TestLogsAndRouting(unittest.TestCase):
         self.assertEqual(rc, 1)
         data = json.loads(buf.getvalue())
         self.assertFalse(data["isProtectionOn"])
-        self.assertTrue(data["pf_active"])
-        self.assertFalse(data["utun_active"])
-        self.assertFalse(data["cores_alive"])
-        self.assertTrue(data["netwatch_active"])
-        self.assertTrue(data["captive_pause_active"])
+        self.assertTrue(data["pfActive"])
+        self.assertFalse(data["utunActive"])
+        self.assertFalse(data["coresAlive"])
+        self.assertTrue(data["netwatchActive"])
+        self.assertTrue(data["captivePauseActive"])
 
     def test_cmd_test_json_emits_four_states_and_session_gid_check(self):
         import argparse, io, contextlib
         buf = io.StringIO()
         with mock.patch.object(vg_diagnostics, "EXEC_HELPER_PATH", "/nonexistent/helper"), \
              mock.patch.object(vg_diagnostics, "LOCAL_EXEC_HELPER", "/nonexistent/helper"), \
-             mock.patch.object(vg_diagnostics, "load_config", return_value={}), \
              mock.patch.object(vg_diagnostics, "get_pf_status", return_value={
                  "enabled": False, "main_anchor_linked": False, "anchor_loaded": False,
                  "has_group_888": False, "has_group_889": False, "rules_count": 0
@@ -327,16 +325,17 @@ class TestLogsAndRouting(unittest.TestCase):
             "Destination        Gateway            Flags               Netif Expire\n"
             "default            192.168.1.1        UGScg                 en0\n"
             "default            link#15            UGScI               utun3\n"
-            "0/1                172.19.0.2         UGSc               utun99\n"
-            "128.0/1            10.8.0.1           UGSc                utun4\n"
+            "0/1                172.19.0.2         UGSc               utun99 3600\n"
+            "128.0/1            10.8.0.1           UGSc                utun4 1799\n"
             "198.18/15          198.18.0.1         UGSc                utun5\n"
+            "default            10.9.0.1           UGSc               ipsec0 900\n"
             "198.18.0.0/15      172.19.0.1         UGSc               utun99\n"
         )
         netstat_v6 = (
             "Destination        Gateway            Flags               Netif Expire\n"
             "fe80::/64          link#1             UC                  utun0\n"
-            "::/1               fe80::1            UGScI               utun2\n"
-            "8000::/1           fe80::2            UGSc                utun6\n"
+            "::/1               fe80::1            UGScI               utun2 600\n"
+            "8000::/1           fe80::2            UGSc                utun6 1200\n"
         )
 
         def fake_netstat(cmd, **kwargs):
@@ -346,7 +345,7 @@ class TestLogsAndRouting(unittest.TestCase):
 
         with mock.patch("subprocess.run", side_effect=fake_netstat):
             conflicts = vpnguard.detect_conflicting_vpn_tunnels()
-        self.assertEqual(conflicts, ["utun4", "utun5", "utun6"])
+        self.assertEqual(conflicts, ["ipsec0", "utun4", "utun5", "utun6"])
 
         scutil_own = (
             "<dictionary> {\n"

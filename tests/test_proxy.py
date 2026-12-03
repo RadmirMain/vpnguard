@@ -13,6 +13,10 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))
 import vpnguard
 
 class TestProxy(unittest.TestCase):
+    def setUp(self):
+        if not os.path.exists("/usr/local/etc/vpnguard/xray.json") and os.environ.get("VPNGUARD_REQUIRE_LIVE") != "1":
+            self.skipTest("Live Xray daemon not installed (/usr/local/etc/vpnguard/xray.json)")
+
     def test_local_ports_listening(self):
         """Verify that at least dedicated SOCKS port 18088 is active."""
         socks_up = vpnguard.check_port_listening("127.0.0.1", 18088)

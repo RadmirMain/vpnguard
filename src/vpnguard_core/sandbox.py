@@ -1,40 +1,115 @@
 """VPNGuard 3.0 core module: sandbox."""
 
-import sys
-import os
-import socket
-import json
-import subprocess
-import time
 import argparse
-import re
-import shutil
-import secrets
-import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+import os
+import stat
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
-from .constants import *
-from .system import *
-from .network import *
+from .constants import (
+    C_BOLD,
+    C_CYAN,
+    C_DIM,
+    C_GREEN,
+    C_RED,
+    C_RESET,
+    C_YELLOW,
+    EXEC_HELPER_PATH,
+    LAN_ALLOW_TXT_PATH,
+    LOCAL_EXEC_HELPER,
+)
+from .network import (
+    check_port_listening,
+    get_pf_status,
+    query_socks5_ip,
+    validate_rfc1918_host_ip,
+)
+from .system import notify
+
+LAN_ALLOW_MAX_FILE_BYTES = 4096
+LAN_ALLOW_VAR_DB_FALLBACK_PATH = "/var/db/vpnguard/gid888_lan_allow.txt"
+
 
 def resolve_active_proxy(config: Optional[Dict[str, Any]] = None) -> Tuple[str, int, int]:
     """Resolve active proxy host and ports (strictly dedicated Xray 18088 / 18089)."""
     return "127.0.0.1", 18088, 18089
+
+
+def read_validated_lan_allow_ips(
+    txt_path: Optional[str] = None,
+    require_root_owner: bool = True,
+) -> List[str]:
+    """
+    Safely read single RFC1918 IPv4 hosts from gid888_lan_allow.txt.
+    Enforces O_NOFOLLOW, regular file, root ownership (when require_root_owner=True),
+    non-writable by group/other, and size <= 4096 bytes.
+    """
+    candidates = [txt_path] if txt_path else [LAN_ALLOW_TXT_PATH, LAN_ALLOW_VAR_DB_FALLBACK_PATH]
+    target: Optional[str] = None
+    for cand in candidates:
+        if cand and os.path.lexists(cand):
+            target = cand
+            break
+    if not target:
+        return []
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError:
+        return []
+
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or (require_root_owner and st.st_uid != 0)
+            or (st.st_mode & 0o022) != 0
+            or st.st_size <= 0
+            or st.st_size > LAN_ALLOW_MAX_FILE_BYTES
+        ):
+            return []
+        raw_bytes = os.read(fd, LAN_ALLOW_MAX_FILE_BYTES + 1)
+        if len(raw_bytes) > LAN_ALLOW_MAX_FILE_BYTES:
+            return []
+    except OSError:
+        return []
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    allowed: List[str] = []
+    seen: set = set()
+    for raw_line in raw_bytes.decode("utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or len(line) >= 64:
+            continue
+        try:
+            canon = validate_rfc1918_host_ip(line)
+        except ValueError:
+            continue
+        if canon not in seen:
+            seen.add(canon)
+            allowed.append(canon)
+    return allowed
+
+
+def build_chromium_lan_bypass_flags(
+    txt_path: Optional[str] = None,
+    require_root_owner: bool = True,
+) -> Tuple[str, str]:
+    """Build Chromium/Electron --proxy-bypass-list and --host-resolver-rules flags preserving 127.0.0.1."""
+    lan_ips = read_validated_lan_allow_ips(txt_path=txt_path, require_root_owner=require_root_owner)
+    bypass_entries = ["127.0.0.1", "localhost", "[::1]"] + lan_ips
+    exclude_clauses = ["EXCLUDE 127.0.0.1"] + [f"EXCLUDE {ip}" for ip in lan_ips]
+    return (
+        f"--proxy-bypass-list={';'.join(bypass_entries)}",
+        f"--host-resolver-rules=MAP * ~NOTFOUND , {' , '.join(exclude_clauses)}",
+    )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -47,8 +122,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("Usage: vpnguard run <command> [args...]", file=sys.stderr)
         return 1
 
-    config = load_config()
-    host, socks_port, http_port = resolve_active_proxy(config)
+    host, socks_port, http_port = resolve_active_proxy()
 
     # 1. Fail-closed pre-flight check
     if not check_port_listening(host, socks_port) and not check_port_listening(host, http_port):
@@ -96,9 +170,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             user_data_dir = os.path.expanduser("~/.vscode-vpnguard-profile")
         else:
             user_data_dir = os.path.expanduser("~/.vpnguard-electron-profile")
+        proxy_bypass_flag, host_resolver_flag = build_chromium_lan_bypass_flags()
         flags = [
             f"--proxy-server=http://{host}:{http_port}",
-            '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
+            proxy_bypass_flag,
+            host_resolver_flag,
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--disable-quic",
             "--lang=en-US",
@@ -136,11 +212,14 @@ def cmd_shell(args: argparse.Namespace) -> int:
 
 def cmd_watch(args: argparse.Namespace) -> int:
     """Continuous fail-closed monitor for VPN drops and flaps."""
-    config = load_config()
-    host, socks_port, http_port = resolve_active_proxy(config)
-    interval = getattr(args, "interval", 5)
+    host, socks_port, http_port = resolve_active_proxy()
+    raw_interval = getattr(args, "interval", 5.0)
+    try:
+        interval = max(0.5, float(raw_interval))
+    except (TypeError, ValueError):
+        interval = 5.0
 
-    print(f"{C_BOLD}{C_CYAN}=== 🛡️  VPNGuard Flap Monitor Active (Interval: {interval}s) ==={C_RESET}")
+    print(f"{C_BOLD}{C_CYAN}=== 🛡️  VPNGuard Flap Monitor Active (Interval: {interval:g}s) ==={C_RESET}")
     print(f"{C_DIM}Press Ctrl+C to stop monitoring.{C_RESET}\n")
 
     was_connected = None
@@ -171,4 +250,4 @@ def cmd_watch(args: argparse.Namespace) -> int:
         return 0
 
 
-__all__ = ['cmd_run', 'cmd_shell', 'cmd_watch', 'resolve_active_proxy']
+__all__ = ['build_chromium_lan_bypass_flags', 'cmd_run', 'cmd_shell', 'cmd_watch', 'read_validated_lan_allow_ips', 'resolve_active_proxy']

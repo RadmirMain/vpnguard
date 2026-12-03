@@ -1,46 +1,68 @@
 """VPNGuard 3.0 core module: diagnostics."""
 
-import sys
-import os
-import socket
-import json
-import subprocess
-import time
 import argparse
-import re
-import shutil
-import secrets
-import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
+import json
+import os
 import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+import re
+import socket
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
-from .constants import *
-from .system import *
-from .gid890_worker import *
-from .routing import *
-from .network import *
-from .servers import *
-from .sandbox import *
-from .lifecycle import *
+from .constants import (
+    ACTIVE_SERVER_META_PATH,
+    API_SECRET_PATH,
+    C_BOLD,
+    C_CYAN,
+    C_DIM,
+    C_GREEN,
+    C_RED,
+    C_RESET,
+    C_YELLOW,
+    EXEC_HELPER_PATH,
+    LAN_ALLOW_TXT_PATH,
+    LOCAL_EXEC_HELPER,
+    LOG_NETWATCH_PATH,
+    LOG_PF_PATH,
+    LOG_SINGBOX_PATH,
+    LOG_XRAY_PATH,
+    PF_EGRESS_FILE,
+    SERVERS_FILE_PATH,
+    SINGBOX_CONF_PATH,
+)
+from .lifecycle import (
+    _read_pause_token,
+    _read_pause_until,
+)
+from .network import (
+    check_port_listening,
+    detect_conflicting_vpn_tunnels,
+    detect_foreign_dns_resolvers,
+    detect_foreign_system_proxies,
+    get_active_relay_ip,
+    get_default_gateway_ip,
+    get_netwatch_process_status,
+    get_pf_gid888_lan_table_ips,
+    get_pf_status,
+    get_singbox_process_status,
+    get_utun_status,
+    get_xray_process_status,
+    query_http_proxy_ip,
+    query_physical_ip,
+    query_socks5_ip,
+    read_lan_allow_config,
+)
+from .sandbox import resolve_active_proxy
+from .system import (
+    get_or_create_api_secret,
+    read_desired_state,
+)
 
 def cmd_status(args: argparse.Namespace) -> int:
     """Print full security posture & diagnostics or JSON."""
-    config = load_config()
-    host, socks_port, http_port = resolve_active_proxy(config)
+    host, socks_port, http_port = resolve_active_proxy()
     pf_info = get_pf_status()
     pf_blocked = pf_info.get("blocked_packets", 0)
     xray_proc = get_xray_process_status()
@@ -101,11 +123,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         dns_conflicts, dns_warnings = detect_foreign_dns_resolvers(timeout=1.5)
         status_data = {
             "isProtectionOn": is_on,
-            "pf_active": pf_active,
-            "utun_active": utun_active,
-            "cores_alive": cores_alive,
-            "netwatch_active": bool(netwatch_proc["running"]),
-            "captive_pause_active": captive_pause_active,
+            "pfActive": pf_active,
+            "utunActive": utun_active,
+            "coresAlive": cores_alive,
+            "netwatchActive": bool(netwatch_proc["running"]),
+            "captivePauseActive": captive_pause_active,
             "pfEnabled": pf_info["enabled"],
             "pfRulesCount": pf_info["rules_count"],
             "pfBlockedPackets": pf_blocked,
@@ -981,7 +1003,7 @@ def cmd_test(args: argparse.Namespace) -> int:
     """Run comprehensive active leak penetration test suite (16 checks)."""
     is_json = getattr(args, "json", False)
     if not is_json:
-        print(f"\n{C_BOLD}{C_CYAN}=== 🧪 VPNGuard 3.0 Rigorous Penetration Leak Audit (15 Checks) ==={C_RESET}\n")
+        print(f"\n{C_BOLD}{C_CYAN}=== 🧪 VPNGuard 3.0 Rigorous Penetration Leak Audit (16 Checks) ==={C_RESET}\n")
 
     helper_path = EXEC_HELPER_PATH if os.path.exists(EXEC_HELPER_PATH) else LOCAL_EXEC_HELPER
     target_user = os.environ.get("SUDO_USER")
@@ -995,8 +1017,7 @@ def cmd_test(args: argparse.Namespace) -> int:
             pass
     helper_prefix = ["sudo", "-u", target_user] if (os.geteuid() == 0 and target_user and target_user != "root") else []
     helper_runner = helper_prefix + [helper_path]
-    config = load_config()
-    host, socks_port, http_port = resolve_active_proxy(config)
+    host, socks_port, http_port = resolve_active_proxy()
     pf_info = get_pf_status()
     phys_info = query_physical_ip()
 

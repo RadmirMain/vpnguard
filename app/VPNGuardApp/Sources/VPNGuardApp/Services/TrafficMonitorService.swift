@@ -1,9 +1,21 @@
 import Foundation
 import SwiftUI
 
-private struct ClashTrafficFrame: Codable {
+private struct ClashTrafficFrame: Codable, Sendable {
     let up: Int64
     let down: Int64
+}
+
+private actor ClashPayloadDecoder {
+    private let decoder = JSONDecoder()
+
+    func decodeSnapshot(_ data: Data) throws -> ClashConnectionSnapshot {
+        try decoder.decode(ClashConnectionSnapshot.self, from: data)
+    }
+
+    func decodeTrafficFrame(_ data: Data) throws -> ClashTrafficFrame {
+        try decoder.decode(ClashTrafficFrame.self, from: data)
+    }
 }
 
 @MainActor
@@ -38,7 +50,7 @@ public final class TrafficMonitorService: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    private let decoder = JSONDecoder()
+    private let payloadDecoder = ClashPayloadDecoder()
 
     private init() {
         if let localSecret = VPNGuardService.shared.readLocalApiSecret() {
@@ -139,7 +151,8 @@ public final class TrafficMonitorService: ObservableObject {
                     }
 
                     if let data = payloadData {
-                        let snapshot = try decoder.decode(ClashConnectionSnapshot.self, from: data)
+                        let snapshot = try await payloadDecoder.decodeSnapshot(data)
+                        guard isMonitoring && !Task.isCancelled else { break }
                         self.isConnected = true
                         self.lastError = nil
                         self.lastUpdated = Date()
@@ -187,7 +200,8 @@ public final class TrafficMonitorService: ObservableObject {
                     }
 
                     if let data = payloadData {
-                        let frame = try decoder.decode(ClashTrafficFrame.self, from: data)
+                        let frame = try await payloadDecoder.decodeTrafficFrame(data)
+                        guard isMonitoring && !Task.isCancelled else { break }
                         self.uploadSpeed = frame.up
                         self.downloadSpeed = frame.down
                     }
@@ -228,7 +242,7 @@ public final class TrafficMonitorService: ObservableObject {
             guard let httpResp = response as? HTTPURLResponse else { return }
 
             if httpResp.statusCode == 200 {
-                let snapshot = try decoder.decode(ClashConnectionSnapshot.self, from: data)
+                let snapshot = try await payloadDecoder.decodeSnapshot(data)
                 self.isConnected = true
                 self.lastError = nil
                 self.lastUpdated = Date()
@@ -264,6 +278,7 @@ public final class TrafficMonitorService: ObservableObject {
             let (_, response) = try await urlSession.data(for: request)
             if let httpResp = response as? HTTPURLResponse, (200...204).contains(httpResp.statusCode) {
                 self.connections.removeAll { $0.id == id }
+                self.connectionsVersion &+= 1
                 return true
             }
         } catch {}
@@ -285,6 +300,7 @@ public final class TrafficMonitorService: ObservableObject {
             let (_, response) = try await urlSession.data(for: request)
             if let httpResp = response as? HTTPURLResponse, (200...204).contains(httpResp.statusCode) {
                 self.connections.removeAll()
+                self.connectionsVersion &+= 1
                 return true
             }
         } catch {}

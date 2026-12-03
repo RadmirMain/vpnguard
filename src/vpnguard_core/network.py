@@ -1,36 +1,39 @@
 """VPNGuard 3.0 core module: network."""
 
-import sys
-import os
-import socket
+import ipaddress
 import json
+import os
+import re
+import select
+import socket
+import struct
 import subprocess
 import time
-import argparse
-import re
-import shutil
-import secrets
 import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+from typing import Any, Dict, List, Optional, Tuple
 
-from .constants import *
-from .system import *
-from .gid890_worker import *
+from .constants import (
+    ACTIVE_SERVER_META_PATH,
+    DNS_BACKUP_PATH,
+    LAN_ALLOW_JSON_PATH,
+    LAN_ALLOW_MAX_HOSTS,
+    LAN_ALLOW_TXT_PATH,
+    MANAGED_DNS_SERVER,
+    PF_EGRESS_FILE,
+    SERVERS_FILE_PATH,
+    XRAY_CONF_PATH,
+)
+from .gid890_worker import (
+    IP_BOUND_IF_DARWIN,
+    _get_physical_default_interface,
+    _skip_dns_name,
+    resolve_host_ipv4,
+)
+from .system import (
+    atomic_write_text,
+    run_privileged,
+)
 
 def check_port_listening(host: str, port: int, timeout: float = 0.5) -> bool:
     """Check if a TCP port is accepting connections on host."""
@@ -573,8 +576,10 @@ def detect_conflicting_vpn_tunnels(timeout: float = 1.5) -> List[str]:
                     if len(parts) < 4:
                         continue
                     dest = parts[0].strip()
+                    netif = parts[3].strip()
+                    if dest.lower() == "destination" or netif.lower() == "netif":
+                        continue
                     flags = parts[2].strip()
-                    netif = parts[-1].strip()
                     if "I" in flags:
                         continue
                     if netif == "utun99" or not netif.startswith(("utun", "ppp", "ipsec")):

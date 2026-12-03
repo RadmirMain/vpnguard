@@ -31,19 +31,47 @@ public enum MenuBarShieldIcon {
     /// Signal dark red `#C92A2A` for errors, daemon failures, or kill-switch lockouts.
     static let errorColor = NSColor(srgbRed: 0.788, green: 0.165, blue: 0.165, alpha: 1.0)
 
-    // MARK: - Public Renderer
+    // MARK: - Public Renderer & Cache
 
-    /// Renders an 18×18 pt Retina-capable `NSImage` for the given Kiri-Shield state.
+    private static let cacheLock = NSLock()
+    private static var renderedCache: [State: NSImage] = [:]
+
+    private static func normalizedState(_ state: State) -> State {
+        switch state {
+        case .connecting:
+            return .connecting(frame: state.clampedConnectingFrame)
+        case .disconnected, .connected, .error:
+            return state
+        }
+    }
+
+    /// Returns a cached 18×18 pt Retina-capable `NSImage` for the given Kiri-Shield state.
     public static func render(state: State) -> NSImage {
+        let key = normalizedState(state)
+        cacheLock.lock()
+        if let cached = renderedCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let image = NSImage(size: iconSize, flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else {
                 return false
             }
-            draw(state: state, in: ctx)
+            draw(state: key, in: ctx)
             return true
         }
         image.size = iconSize
-        image.isTemplate = isTemplate(for: state)
+        image.isTemplate = isTemplate(for: key)
+
+        cacheLock.lock()
+        if let existing = renderedCache[key] {
+            cacheLock.unlock()
+            return existing
+        }
+        renderedCache[key] = image
+        cacheLock.unlock()
         return image
     }
 

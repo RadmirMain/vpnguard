@@ -87,7 +87,11 @@ public struct MenuBarExtraView: View {
                 offSelectionBannerText = nil
             }
         }
+        .onAppear {
+            vm.setPopoverVisible(true)
+        }
         .onDisappear {
+            vm.setPopoverVisible(false)
             offSelectionBannerText = nil
             isServerListExpanded = false
         }

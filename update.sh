@@ -63,18 +63,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 source "${SCRIPT_DIR}/scripts/backend-common.sh"
+source "${SCRIPT_DIR}/scripts/frontend-common.sh"
+ARCH="$(vpnguard_resolve_arch)"
 
 compute_backend_hash() {
     vpnguard_compute_backend_hash "${SCRIPT_DIR}"
 }
 
 compute_frontend_hash() {
-    (
-        cd "${APP_PKG_DIR}"
-        find Package.swift build_app.sh Resources Sources -type f \
-            ! -name '.DS_Store' \
-            -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
-    )
+    vpnguard_compute_frontend_hash "${SCRIPT_DIR}"
 }
 
 read_trimmed_file() {
@@ -187,20 +184,27 @@ fi
 STAGING_ROOT=""
 STAGED_APP=""
 BACKEND_STAGE_ROOT=""
+SYNC_BACKUP_APP=""
+SYNC_NEW_APP=""
+SYNC_SWAP_COMPLETED=0
 
 cleanup() {
+    if [[ "${SYNC_SWAP_COMPLETED}" -eq 0 && -n "${SYNC_BACKUP_APP}" && ! -d "${TARGET_APP}" && -d "${SYNC_BACKUP_APP}" ]]; then
+        mv "${SYNC_BACKUP_APP}" "${TARGET_APP}" 2>/dev/null || true
+    fi
+    [[ -n "${SYNC_NEW_APP}" ]] && rm -rf "${SYNC_NEW_APP}" 2>/dev/null || true
     [[ -n "${BACKEND_STAGE_ROOT}" ]] && rm -rf "${BACKEND_STAGE_ROOT}" || true
     [[ -n "${STAGING_ROOT}" ]] && rm -rf "${STAGING_ROOT}" || true
 }
 trap cleanup EXIT
 
 if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
-    echo "==> [3/4] Building ${APP_BUNDLE_NAME} as user $(id -un)..."
+    echo "==> [3/4] Building ${APP_BUNDLE_NAME} (${ARCH}) as user $(id -un)..."
     STAGING_ROOT="$(mktemp -d "/tmp/vpnguard-update.XXXXXX")"
     STAGED_APP="${STAGING_ROOT}/${APP_BUNDLE_NAME}"
 
     cd "${APP_PKG_DIR}"
-    swift build -c release --arch arm64
+    swift build -c release --arch "${ARCH}"
 
     if [[ -f "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" ]]; then
         BUILT_NETWATCH_HASH="$(shasum -a 256 "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" | awk '{print $1}')"
@@ -210,29 +214,7 @@ if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
         fi
     fi
 
-    mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Resources"
-    cp "${APP_PKG_DIR}/.build/release/VPNGuardApp" "${STAGED_APP}/Contents/MacOS/VPNGuardApp"
-    chmod +x "${STAGED_APP}/Contents/MacOS/VPNGuardApp"
-    cp "${APP_PKG_DIR}/Resources/Info.plist" "${STAGED_APP}/Contents/Info.plist"
-    if [[ -f "${SCRIPT_DIR}/VERSION" ]]; then
-        APP_VER="$(tr -d '[:space:]' < "${SCRIPT_DIR}/VERSION")"
-        /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${APP_VER}" "${STAGED_APP}/Contents/Info.plist"
-    fi
-    if [[ -f "${APP_PKG_DIR}/Resources/AppIcon.icns" ]]; then
-        cp "${APP_PKG_DIR}/Resources/AppIcon.icns" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
-    fi
-    echo -n "APPL????" > "${STAGED_APP}/Contents/PkgInfo"
-    printf '%s\n' "${CURRENT_FRONTEND_HASH}" > "${STAGED_APP}/Contents/Resources/frontend.sha256"
-
-    NETWATCH_BIN=""
-    if [[ -f "${APP_PKG_DIR}/.build/release/vpnguard-netwatch" ]]; then
-        NETWATCH_BIN="${APP_PKG_DIR}/.build/release/vpnguard-netwatch"
-    fi
-    vpnguard_stage_backend_payload "${SCRIPT_DIR}" "${STAGED_APP}/Contents/Resources/backend" "${NETWATCH_BIN}"
-
-    # Strip extended attributes strictly BEFORE ad-hoc codesign
-    xattr -cr "${STAGED_APP}" 2>/dev/null || true
-    codesign --force --deep --sign - "${STAGED_APP}"
+    vpnguard_assemble_app_bundle "${SCRIPT_DIR}" "${APP_PKG_DIR}/.build/release" "${STAGED_APP}"
 else
     echo "==> [3/4] App bundle unchanged (${CURRENT_FRONTEND_HASH:0:12}); skipping Swift build."
 fi
@@ -279,14 +261,19 @@ if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
         RELAUNCH_LOG_FILE="${RELAUNCH_LOG_DIR}/update-relaunch.log"
 
         nohup /bin/bash -c '
+            set -euo pipefail
             OLD_PID="$1"
             STAGING_ROOT="$2"
             STAGED_APP="$3"
             TARGET_APP="$4"
             BACKUP_APP="/Applications/.VPNGuard.app.old.$$"
             NEW_APP="/Applications/.VPNGuard.app.new.$$"
+            SWAP_COMPLETED=0
 
             relaunch_cleanup() {
+                if [[ "${SWAP_COMPLETED}" -eq 0 && ! -d "${TARGET_APP}" && -d "${BACKUP_APP}" ]]; then
+                    mv "${BACKUP_APP}" "${TARGET_APP}" 2>/dev/null || true
+                fi
                 rm -rf "${NEW_APP}" "${STAGING_ROOT}" 2>/dev/null || true
             }
             trap relaunch_cleanup EXIT
@@ -313,11 +300,15 @@ if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
             fi
 
             rm -rf "${NEW_APP}" "${BACKUP_APP}"
-            cp -R "${STAGED_APP}" "${NEW_APP}"
+            if ! cp -R "${STAGED_APP}" "${NEW_APP}" || [[ ! -x "${NEW_APP}/Contents/MacOS/VPNGuardApp" ]]; then
+                echo "[!] Failed to copy staged app bundle into ${NEW_APP}; keeping existing ${TARGET_APP}." >&2
+                exit 1
+            fi
             if [[ -d "${TARGET_APP}" ]]; then
                 mv "${TARGET_APP}" "${BACKUP_APP}"
             fi
             if mv "${NEW_APP}" "${TARGET_APP}"; then
+                SWAP_COMPLETED=1
                 rm -rf "${BACKUP_APP}"
             else
                 if [[ -d "${BACKUP_APP}" ]]; then
@@ -331,20 +322,26 @@ if [[ "${NEEDS_FRONTEND_UPDATE}" -eq 1 ]]; then
         STAGING_ROOT=""
         echo "VPNGUARD_RELAUNCH_SCHEDULED"
     else
-        BACKUP_APP="/Applications/.VPNGuard.app.old.$$"
-        NEW_APP="/Applications/.VPNGuard.app.new.$$"
-        rm -rf "${NEW_APP}" "${BACKUP_APP}"
-        cp -R "${STAGED_APP}" "${NEW_APP}"
-        if [[ -d "${TARGET_APP}" ]]; then
-            mv "${TARGET_APP}" "${BACKUP_APP}"
+        SYNC_BACKUP_APP="/Applications/.VPNGuard.app.old.$$"
+        SYNC_NEW_APP="/Applications/.VPNGuard.app.new.$$"
+        rm -rf "${SYNC_NEW_APP}" "${SYNC_BACKUP_APP}"
+        if ! cp -R "${STAGED_APP}" "${SYNC_NEW_APP}" || [[ ! -x "${SYNC_NEW_APP}/Contents/MacOS/VPNGuardApp" ]]; then
+            echo "[!] Failed to copy staged app bundle into ${SYNC_NEW_APP}; keeping existing ${TARGET_APP}." >&2
+            exit 1
         fi
-        if mv "${NEW_APP}" "${TARGET_APP}"; then
-            rm -rf "${BACKUP_APP}"
+        if [[ -d "${TARGET_APP}" ]]; then
+            mv "${TARGET_APP}" "${SYNC_BACKUP_APP}"
+        fi
+        if mv "${SYNC_NEW_APP}" "${TARGET_APP}"; then
+            SYNC_SWAP_COMPLETED=1
+            SYNC_NEW_APP=""
+            rm -rf "${SYNC_BACKUP_APP}"
+            SYNC_BACKUP_APP=""
         else
-            if [[ -d "${BACKUP_APP}" ]]; then
-                mv "${BACKUP_APP}" "${TARGET_APP}" || true
+            if [[ -d "${SYNC_BACKUP_APP}" ]]; then
+                mv "${SYNC_BACKUP_APP}" "${TARGET_APP}" || true
+                SYNC_BACKUP_APP=""
             fi
-            rm -rf "${NEW_APP}"
             exit 1
         fi
         if [[ "${RELAUNCH}" -eq 1 ]]; then

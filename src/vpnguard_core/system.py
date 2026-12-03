@@ -1,34 +1,29 @@
 """VPNGuard 3.0 core module: system."""
 
-import sys
-import os
-import socket
-import json
-import subprocess
-import time
-import argparse
-import re
-import shutil
-import secrets
-import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
 import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+import fcntl
+import grp
+import json
+import os
+import pwd
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
-from .constants import *
+from .constants import (
+    API_SECRET_PATH,
+    DESIRED_STATE_PATH,
+    LOG_ROTATE_MAX_BYTES,
+    MAX_STDIN_BYTES,
+    PAUSE_UNTIL_FILE,
+    RUN_DIR,
+    STATE_LOCK_PATH,
+)
 
 def read_desired_state(state_path: str = DESIRED_STATE_PATH) -> str:
     """Read persistent desired protection state ('on' or 'off'); defaults to 'on'."""
@@ -78,10 +73,20 @@ def is_captive_pause_active(pause_file: Optional[str] = None) -> bool:
 _STATE_LOCK_GUARD = threading.Lock()
 
 
-_STATE_LOCK_DEPTH = 0
+_STATE_LOCK_DEPTH = threading.local()
 
 
 _STATE_LOCK_FD: Optional[int] = None
+
+
+def _get_state_lock_depth() -> int:
+    """Return current thread's re-entrant state lock depth."""
+    return int(getattr(_STATE_LOCK_DEPTH, "depth", 0))
+
+
+def _set_state_lock_depth(value: int) -> None:
+    """Update current thread's re-entrant state lock depth."""
+    _STATE_LOCK_DEPTH.depth = max(0, int(value))
 
 
 def _resolve_state_lock_path(lock_path: Optional[str] = None) -> str:
@@ -100,31 +105,26 @@ def _resolve_state_lock_path(lock_path: Optional[str] = None) -> str:
 @contextlib.contextmanager
 def acquire_state_lock(timeout: float = 15.0, lock_path: Optional[str] = None):
     """
-    Re-entrant, non-blocking exclusive flock with bounded timeout (10-15s).
-    Prevents concurrent state mutations across CLI invocations while allowing nested calls
-    (e.g., cmd_resume_if_expired / cmd_pause_watcher -> cmd_on) inside the same process.
+    Re-entrant (per-thread), non-blocking exclusive flock with bounded timeout (10-15s).
+    Prevents concurrent state mutations across CLI invocations and threads while allowing nested calls
+    (e.g., cmd_resume_if_expired / cmd_pause_watcher -> cmd_on) on the same thread.
     """
-    global _STATE_LOCK_DEPTH, _STATE_LOCK_FD
+    global _STATE_LOCK_FD
 
-    with _STATE_LOCK_GUARD:
-        if _STATE_LOCK_DEPTH > 0:
-            _STATE_LOCK_DEPTH += 1
-            reentrant = True
-        else:
-            reentrant = False
-
-    if reentrant:
+    cur_depth = _get_state_lock_depth()
+    if cur_depth > 0:
+        _set_state_lock_depth(cur_depth + 1)
         try:
             yield
         finally:
-            with _STATE_LOCK_GUARD:
-                _STATE_LOCK_DEPTH = max(0, _STATE_LOCK_DEPTH - 1)
+            _set_state_lock_depth(_get_state_lock_depth() - 1)
         return
 
     target = _resolve_state_lock_path(lock_path)
     parent = os.path.dirname(target) or "."
     os.makedirs(parent, exist_ok=True)
-    fd = os.open(target, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+    open_flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, open_flags, 0o644)
     try:
         fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.fcntl(fd, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)
     except OSError:
@@ -144,16 +144,16 @@ def acquire_state_lock(timeout: float = 15.0, lock_path: Optional[str] = None):
 
         with _STATE_LOCK_GUARD:
             _STATE_LOCK_FD = fd
-            _STATE_LOCK_DEPTH = 1
+        _set_state_lock_depth(1)
         yield
     finally:
         if acquired:
-            with _STATE_LOCK_GUARD:
-                _STATE_LOCK_DEPTH = max(0, _STATE_LOCK_DEPTH - 1)
-                should_release = (_STATE_LOCK_DEPTH == 0)
-                if should_release:
-                    _STATE_LOCK_FD = None
+            _set_state_lock_depth(_get_state_lock_depth() - 1)
+            should_release = (_get_state_lock_depth() == 0)
             if should_release:
+                with _STATE_LOCK_GUARD:
+                    if _STATE_LOCK_FD == fd:
+                        _STATE_LOCK_FD = None
                 try:
                     fcntl.flock(fd, fcntl.LOCK_UN)
                 except Exception:
@@ -185,27 +185,6 @@ def _write_private_validation_file(prefix: str, payload: Dict[str, Any]) -> Tupl
         json.dump(payload, f, indent=2, ensure_ascii=False)
     os.chmod(tmp_path, 0o600)
     return tmp_dir, tmp_path
-
-
-def load_config() -> Dict[str, Any]:
-    """Load configuration prioritizing user config over package default."""
-    config: Dict[str, Any] = {}
-    if os.path.exists(DEFAULT_CONFIG_PATH):
-        try:
-            with open(DEFAULT_CONFIG_PATH, "r", encoding="utf-8") as f:
-                config = json.load(f)
-        except Exception as e:
-            print(f"{C_YELLOW}[!] Warning: Failed to load {DEFAULT_CONFIG_PATH}: {e}{C_RESET}", file=sys.stderr)
-
-    if os.path.exists(USER_CONFIG_PATH):
-        try:
-            with open(USER_CONFIG_PATH, "r", encoding="utf-8") as f:
-                user_conf = json.load(f)
-                config.update(user_conf)
-        except Exception as e:
-            print(f"{C_YELLOW}[!] Warning: Failed to load {USER_CONFIG_PATH}: {e}{C_RESET}", file=sys.stderr)
-
-    return config
 
 
 def run_privileged(
@@ -393,4 +372,4 @@ def _launchctl_start_or_restart(service: str, plist_path: str, timeout: int = 15
         return False, f"launchctl kickstart {service} error: {e}"
 
 
-__all__ = ['is_captive_pause_active', '_STATE_LOCK_DEPTH', '_STATE_LOCK_FD', '_STATE_LOCK_GUARD', '_launchctl_start_or_restart', '_resolve_state_lock_path', '_set_launchd_service_enabled', '_write_private_validation_file', 'acquire_state_lock', 'atomic_write_text', 'get_or_create_api_secret', 'load_config', 'notify', 'read_desired_state', 'read_stdin_bounded', 'rotate_log_if_needed', 'run_privileged', 'write_desired_state']
+__all__ = ['is_captive_pause_active', '_STATE_LOCK_DEPTH', '_STATE_LOCK_FD', '_STATE_LOCK_GUARD', '_launchctl_start_or_restart', '_resolve_state_lock_path', '_set_launchd_service_enabled', '_write_private_validation_file', 'acquire_state_lock', 'atomic_write_text', 'get_or_create_api_secret', 'notify', 'read_desired_state', 'read_stdin_bounded', 'rotate_log_if_needed', 'run_privileged', 'write_desired_state']

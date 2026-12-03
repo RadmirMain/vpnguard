@@ -35,17 +35,18 @@ public final class RulesStore: ObservableObject {
     public func applyChanges() async {
         guard !isApplyingRules else { return }
         isApplyingRules = true
+        defer { isApplyingRules = false }
 
+        let snapshot = rules
         do {
-            try await service.applyRules(rules)
-            self.lastAppliedRules = rules
-            self.hasUnappliedChanges = false
+            try await service.applyRules(snapshot)
+            self.lastAppliedRules = snapshot
+            self.hasUnappliedChanges = (self.rules != snapshot)
             onToast("Правила успешно применены в sing-box", false)
             await onRefreshStatus()
         } catch {
             onToast("Ошибка применения правил: \(error.localizedDescription)", true)
         }
-        isApplyingRules = false
     }
 
     public func discardChanges() {
@@ -129,12 +130,34 @@ public final class RulesStore: ObservableObject {
         return (binName.isEmpty ? trimmed : binName, trimmed)
     }
 
+    nonisolated private static let ccTldRegistrySecondLevelLabels: Set<String> = [
+        "co", "com", "org", "net", "gov", "edu", "ac", "mil"
+    ]
+
+    nonisolated private static let explicitCompoundPublicSuffixes: Set<String> = [
+        "me.uk", "ltd.uk", "plc.uk",
+        "pp.ru", "msk.ru", "spb.ru", "sochi.su",
+        "ne.jp", "or.jp", "go.jp",
+        "or.kr", "ne.kr",
+        "in.ua", "kiev.ua", "kyiv.ua",
+        "or.id", "gen.in", "firm.in", "ind.in"
+    ]
+
+    nonisolated private static func isValidDnsLabel(_ label: Substring) -> Bool {
+        guard !label.isEmpty,
+              label.count <= 63,
+              !label.hasPrefix("-"),
+              !label.hasSuffix("-") else {
+            return false
+        }
+        return true
+    }
+
     nonisolated public static func isValidDomainHost(_ host: String) -> Bool {
         let cleaned = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty,
               cleaned != "—",
               cleaned.contains("."),
-              !cleaned.hasPrefix("."),
               !cleaned.hasSuffix("."),
               !cleaned.contains(".."),
               !cleaned.contains("*"),
@@ -143,6 +166,19 @@ public final class RulesStore: ObservableObject {
               cleaned.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             return false
         }
+
+        // Leading-dot TLD suffix rule (e.g. ".ru", ".by", ".su", ".рф", ".xn--p1ai")
+        if cleaned.hasPrefix(".") {
+            let tld = cleaned.dropFirst()
+            guard !tld.contains("."),
+                  tld.count >= 2,
+                  isValidDnsLabel(tld),
+                  !tld.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                return false
+            }
+            return true
+        }
+
         var sin = in_addr()
         var sin6 = in6_addr()
         if inet_pton(AF_INET, cleaned, &sin) == 1 || inet_pton(AF_INET6, cleaned, &sin6) == 1 {
@@ -151,22 +187,31 @@ public final class RulesStore: ObservableObject {
         let labels = cleaned.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count >= 2 else { return false }
         for label in labels {
-            guard !label.isEmpty,
-                  !label.hasPrefix("-"),
-                  !label.hasSuffix("-"),
-                  label.count <= 63 else {
+            guard isValidDnsLabel(label) else {
                 return false
             }
+        }
+        if let tld = labels.last, tld.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return false
         }
         return true
     }
 
     nonisolated public static func rootDomain(from host: String) -> String? {
         let cleaned = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard isValidDomainHost(cleaned) else { return nil }
+        guard !cleaned.hasPrefix("."), isValidDomainHost(cleaned) else { return nil }
         let parts = cleaned.split(separator: ".").map(String.init)
         guard parts.count >= 3 else { return nil }
-        return parts.suffix(2).joined(separator: ".")
+
+        let lastTwo = parts.suffix(2).joined(separator: ".")
+        let tld = parts[parts.count - 1]
+        let sld = parts[parts.count - 2]
+        let isCompoundSuffix = explicitCompoundPublicSuffixes.contains(lastTwo)
+            || (tld.count == 2 && ccTldRegistrySecondLevelLabels.contains(sld))
+
+        let registrableLabelCount = isCompoundSuffix ? 3 : 2
+        guard parts.count > registrableLabelCount else { return nil }
+        return parts.suffix(registrableLabelCount).joined(separator: ".")
     }
 
     public func upsertDomainRule(domain input: String, action: RuleAction, applyImmediately: Bool = true) async {

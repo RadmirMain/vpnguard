@@ -44,7 +44,6 @@ from vpnguard_core.constants import (  # noqa: E402,F401
     C_RED,
     C_RESET,
     C_YELLOW,
-    DEFAULT_CONFIG_PATH,
     DEFAULT_RULES,
     DESIRED_STATE_PATH,
     DNS_BACKUP_PATH,
@@ -53,6 +52,7 @@ from vpnguard_core.constants import (  # noqa: E402,F401
     LAN_ALLOW_MAX_HOSTS,
     LAN_ALLOW_TXT_PATH,
     LOCAL_EXEC_HELPER,
+    LOG_NETWATCH_PATH,
     LOG_PF_PATH,
     LOG_ROTATE_MAX_BYTES,
     LOG_SINGBOX_PATH,
@@ -73,7 +73,6 @@ from vpnguard_core.constants import (  # noqa: E402,F401
     SINGBOX_BIN,
     SINGBOX_CONF_PATH,
     STATE_LOCK_PATH,
-    USER_CONFIG_PATH,
     VERSION,
     XRAY_BIN,
     XRAY_CONF_PATH,
@@ -89,7 +88,7 @@ from vpnguard_core.system import (  # noqa: E402,F401
     acquire_state_lock,
     atomic_write_text,
     get_or_create_api_secret,
-    load_config,
+    is_captive_pause_active,
     notify,
     read_desired_state,
     read_stdin_bounded,
@@ -349,7 +348,7 @@ def main() -> int:
 
     # watch
     p_watch = subparsers.add_parser("watch", help="Monitor VPN health and alert on flaps")
-    p_watch.add_argument("--interval", type=int, default=5, help="Polling interval in seconds")
+    p_watch.add_argument("--interval", type=float, default=5.0, help="Polling interval in seconds (min 0.5)")
     p_watch.set_defaults(func=cmd_watch)
 
     args = parser.parse_args()

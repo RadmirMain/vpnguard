@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ClashConnectionSnapshot: Codable {
+public struct ClashConnectionSnapshot: Codable, Sendable {
     public let downloadTotal: Int64
     public let uploadTotal: Int64
     public let connections: [ClashConnection]
@@ -29,7 +29,7 @@ public struct ClashConnectionSnapshot: Codable {
     }
 }
 
-public struct ClashMetadata: Codable, Equatable {
+public struct ClashMetadata: Codable, Equatable, Sendable {
     public let network: String?
     public let type: String?
     public let sourceIP: String?
@@ -63,7 +63,7 @@ public struct ClashMetadata: Codable, Equatable {
     }
 }
 
-public struct ClashConnection: Codable, Identifiable, Equatable {
+public struct ClashConnection: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let metadata: ClashMetadata
     public let upload: Int64

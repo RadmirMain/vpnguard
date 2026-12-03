@@ -3,6 +3,15 @@ import Foundation
 public final class LaunchAtLoginManager: @unchecked Sendable {
     public static let shared = LaunchAtLoginManager()
 
+    private let lock = NSLock()
+    private var storedLastError: String?
+
+    public var lastError: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedLastError
+    }
+
     private init() {}
 
     public var launchAgentPlistURL: URL {
@@ -10,51 +19,86 @@ public final class LaunchAtLoginManager: @unchecked Sendable {
             .appendingPathComponent("Library/LaunchAgents/com.vpnguard.app.plist")
     }
 
-    public func isEnabled() -> Bool {
-        FileManager.default.fileExists(atPath: launchAgentPlistURL.path)
+    public func isEnabled(plistURL: URL? = nil) -> Bool {
+        let targetURL = plistURL ?? launchAgentPlistURL
+        return FileManager.default.fileExists(atPath: targetURL.path)
+    }
+
+    public static func serializeLaunchAgentPlist(appPath: String) throws -> Data {
+        let plistDict: [String: Any] = [
+            "Label": "com.vpnguard.app",
+            "ProgramArguments": [
+                "/usr/bin/open",
+                "-a",
+                appPath
+            ],
+            "RunAtLoad": true,
+            "ProcessType": "Interactive"
+        ]
+        return try PropertyListSerialization.data(
+            fromPropertyList: plistDict,
+            format: .xml,
+            options: 0
+        )
+    }
+
+    @discardableResult
+    public func updateEnabled(
+        _ enabled: Bool,
+        plistURL: URL? = nil,
+        appPath: String? = nil
+    ) throws -> Bool {
+        let targetURL = plistURL ?? launchAgentPlistURL
+        do {
+            if enabled {
+                try installLaunchAgent(at: targetURL, appPath: appPath)
+            } else {
+                try removeLaunchAgent(at: targetURL)
+            }
+            setLastError(nil)
+            return isEnabled(plistURL: targetURL)
+        } catch {
+            setLastError(error.localizedDescription)
+            throw error
+        }
     }
 
     @discardableResult
     public func setEnabled(_ enabled: Bool) -> Bool {
-        if enabled {
-            installLaunchAgent()
+        do {
+            return try updateEnabled(enabled)
+        } catch {
             return isEnabled()
-        } else {
-            removeLaunchAgent()
-            return false
         }
     }
 
-    private func installLaunchAgent() {
-        let launchAgentsDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents")
-        try? FileManager.default.createDirectory(at: launchAgentsDir, withIntermediateDirectories: true)
+    private func installLaunchAgent(at targetURL: URL, appPath: String?) throws {
+        let launchAgentsDir = targetURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: launchAgentsDir, withIntermediateDirectories: true)
 
-        let appPath = Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : "/Applications/VPNGuard.app"
-        let plistContent = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Label</key>
-            <string>com.vpnguard.app</string>
-            <key>ProgramArguments</key>
-            <array>
-                <string>/usr/bin/open</string>
-                <string>-a</string>
-                <string>\(appPath)</string>
-            </array>
-            <key>RunAtLoad</key>
-            <true/>
-            <key>ProcessType</key>
-            <string>Interactive</string>
-        </dict>
-        </plist>
-        """
-        try? plistContent.write(to: launchAgentPlistURL, atomically: true, encoding: .utf8)
+        let resolvedAppPath = appPath
+            ?? (Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : "/Applications/VPNGuard.app")
+        let plistData = try Self.serializeLaunchAgentPlist(appPath: resolvedAppPath)
+        try plistData.write(to: targetURL, options: .atomic)
     }
 
-    private func removeLaunchAgent() {
-        try? FileManager.default.removeItem(at: launchAgentPlistURL)
+    private func removeLaunchAgent(at targetURL: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: targetURL)
+        } catch let nsError as NSError {
+            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileNoSuchFileError {
+                return
+            }
+            if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+                return
+            }
+            throw nsError
+        }
+    }
+
+    private func setLastError(_ message: String?) {
+        lock.lock()
+        storedLastError = message
+        lock.unlock()
     }
 }

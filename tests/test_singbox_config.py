@@ -191,6 +191,9 @@ class TestSingboxConfig(unittest.TestCase):
         # (sub.a.example.com -> proxy > a.example.com -> direct > local.example.com -> direct > example.com -> proxy),
         # plus explicit user override perplexity.ai -> direct against aiServicesProxy preset,
         # plus tie-break conflict on github.com (proxy in DEFAULT_RULES vs direct appended -> proxy wins), plus a block rule.
+        rules["apps"].append(
+            {"id": "a-telemetry-block", "name": "BadTelemetry", "bundlePath": "/Applications/BadTelemetry.app", "action": "block", "enabled": True}
+        )
         rules["domains"].extend([
             {"id": "d-ru-proxy", "domain": "special.ru", "action": "proxy", "enabled": True},
             {"id": "d-ex-proxy", "domain": "example.com", "action": "proxy", "enabled": True},
@@ -203,8 +206,20 @@ class TestSingboxConfig(unittest.TestCase):
         ])
         cfg = vpnguard.build_singbox_config(rules, relay_ip="203.0.113.10")
 
+        # Legacy "block" outbound must NOT be emitted in sing-box >= 1.12 configs
+        self.assertFalse(any(o.get("type") == "block" or o.get("tag") == "block" for o in cfg["outbounds"]))
+        self.assertFalse(any(r.get("outbound") == "block" for r in cfg["route"]["rules"]))
+
+        app_block_rules = [
+            r for r in cfg["route"]["rules"]
+            if r.get("process_path_regex") == ["^/Applications/BadTelemetry\\.app/.*"]
+        ]
+        self.assertEqual(len(app_block_rules), 1)
+        self.assertEqual(app_block_rules[0].get("action"), "reject")
+        self.assertNotIn("outbound", app_block_rules[0])
+
         route_domain_rules = [
-            (r["domain_suffix"][0], r["outbound"])
+            (r["domain_suffix"][0], r.get("outbound") or r.get("action"))
             for r in cfg["route"]["rules"]
             if "domain_suffix" in r
         ]
@@ -227,7 +242,7 @@ class TestSingboxConfig(unittest.TestCase):
         # 3. User explicit perplexity.ai -> direct overrides aiServicesProxy preset; equal-source conflict github.com resolves fail-safe to proxy
         self.assertEqual(idx["perplexity.ai"][1], "direct")
         self.assertEqual(idx["github.com"][1], "xray-upstream")
-        self.assertEqual(idx["ads.example.com"][1], "block")
+        self.assertEqual(idx["ads.example.com"][1], "reject")
 
         # 4. DNS rules reflect identical ordering and batch ONLY contiguous elements
         dns_flat = []

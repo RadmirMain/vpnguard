@@ -4,11 +4,13 @@ public struct DiagnosticsLogsContent: Codable, Equatable {
     public let singbox: String
     public let xray: String
     public let pf: String
+    public let netwatch: String?
 
-    public init(singbox: String = "", xray: String = "", pf: String = "") {
+    public init(singbox: String = "", xray: String = "", pf: String = "", netwatch: String? = nil) {
         self.singbox = singbox
         self.xray = xray
         self.pf = pf
+        self.netwatch = netwatch
     }
 }
 

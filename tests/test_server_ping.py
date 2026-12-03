@@ -283,6 +283,85 @@ class TestServerPing(unittest.TestCase):
 
             self.assertTrue(ok2, msg2)
 
+    def test_activate_server_rolls_back_pf_egress_on_apply_failure_and_bootstraps_unloaded_daemons(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            srv_path = os.path.join(tmpdir, "servers.json")
+            xray_path = os.path.join(tmpdir, "xray.json")
+            sb_path = os.path.join(tmpdir, "sing-box.json")
+            pf_egress_path = os.path.join(tmpdir, "pf.egress.conf")
+            rules_path = os.path.join(tmpdir, "rules.json")
+
+            with open(srv_path, "w", encoding="utf-8") as f:
+                json.dump(self._make_server_store(), f)
+            with open(xray_path, "w", encoding="utf-8") as f:
+                f.write('{"old": "xray"}')
+            with open(sb_path, "w", encoding="utf-8") as f:
+                f.write('{"old": "sb"}')
+            old_egress = "pass out quick inet proto tcp to 203.0.113.10 port 443 group 889 keep state\n"
+            with open(pf_egress_path, "w", encoding="utf-8") as f:
+                f.write(old_egress)
+            with open(rules_path, "w", encoding="utf-8") as f:
+                json.dump(vpnguard.DEFAULT_RULES, f)
+
+            def fake_apply_pf_fail(ips, port):
+                # Simulate apply_pf_egress writing new pf.egress.conf before pfctl fails
+                with open(pf_egress_path, "w", encoding="utf-8") as ef:
+                    ef.write(f"pass out quick inet proto tcp to {ips[0]} port {port} group 889 keep state\n")
+                return False, "pfctl -a vpnguard/egress failed"
+
+            priv_mock = mock.MagicMock(return_value=mock.MagicMock(returncode=0, stderr="", stdout=""))
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "XRAY_CONF_PATH", xray_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "PF_EGRESS_FILE", pf_egress_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]), \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "apply_pf_egress", side_effect=fake_apply_pf_fail), \
+                 mock.patch.object(vg_servers, "run_privileged", priv_mock), \
+                 mock.patch.object(vg_servers, "read_desired_state", return_value="on"), \
+                 mock.patch.object(vg_servers, "get_pf_status", return_value={"anchor_loaded": True}), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": True}), \
+                 mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=0, stderr="", stdout="")):
+                ok, msg = vpnguard.activate_server("s2")
+
+            self.assertFalse(ok)
+            self.assertIn("vpnguard/egress", msg)
+            with open(pf_egress_path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), old_egress)
+            priv_mock.assert_any_call(["pfctl", "-a", "vpnguard/egress", "-f", pf_egress_path], timeout=10)
+
+            # Also verify unloaded LaunchDaemons (launchctl print -> rc=113) are bootstrapped via _launchctl_start_or_restart
+            lc_calls = []
+
+            def fake_subproc(cmd, **kwargs):
+                lc_calls.append(cmd)
+                if isinstance(cmd, list) and cmd[:2] == ["launchctl", "print"]:
+                    return mock.MagicMock(returncode=113, stdout="", stderr="Could not find service")
+                return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(vg_servers, "SERVERS_FILE_PATH", srv_path), \
+                 mock.patch.object(vg_servers, "XRAY_CONF_PATH", xray_path), \
+                 mock.patch.object(vg_servers, "SINGBOX_CONF_PATH", sb_path), \
+                 mock.patch.object(vg_servers, "PF_EGRESS_FILE", pf_egress_path), \
+                 mock.patch.object(vg_servers, "RULES_FILE_PATH", rules_path), \
+                 mock.patch.object(vg_servers, "resolve_ipv4_direct_via_gid890", return_value=["203.0.113.99"]), \
+                 mock.patch.object(vg_servers, "validate_xray_config", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "apply_pf_egress", return_value=(True, "OK")), \
+                 mock.patch.object(vg_servers, "read_desired_state", return_value="on"), \
+                 mock.patch.object(vg_servers, "get_pf_status", return_value={"anchor_loaded": True}), \
+                 mock.patch.object(vg_servers, "get_xray_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "get_singbox_process_status", return_value={"running": True}), \
+                 mock.patch.object(vg_servers, "check_port_listening", return_value=True), \
+                 mock.patch.object(vg_servers, "get_utun_status", return_value={"active": True, "interface": "utun99"}), \
+                 mock.patch("time.sleep"), \
+                 mock.patch("subprocess.run", side_effect=fake_subproc):
+                ok_boot, msg_boot = vpnguard.activate_server("s2")
+
+            self.assertTrue(ok_boot, msg_boot)
+            self.assertIn(["launchctl", "bootstrap", "system", "/Library/LaunchDaemons/com.vpnguard.xray.plist"], lc_calls)
+            self.assertIn(["launchctl", "bootstrap", "system", "/Library/LaunchDaemons/com.vpnguard.singbox.plist"], lc_calls)
+
     def test_activate_server_offline_strips_duplicate_xray_error_log(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             srv_path = os.path.join(tmpdir, "servers.json")

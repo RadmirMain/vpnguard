@@ -622,24 +622,88 @@ public struct SakugaTabs<ID: Hashable>: View {
 
 // MARK: - 5. SakugaProgress (Surge Bar + Leading Storm Cloud)
 
+private struct SakugaWindowVisibilityProbe: NSViewRepresentable {
+    @Binding var isWindowVisible: Bool
+
+    func makeNSView(context: Context) -> VisibilityTrackingNSView {
+        let view = VisibilityTrackingNSView()
+        view.onVisibilityChanged = { visible in
+            if isWindowVisible != visible {
+                isWindowVisible = visible
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: VisibilityTrackingNSView, context: Context) {
+        nsView.onVisibilityChanged = { visible in
+            if isWindowVisible != visible {
+                isWindowVisible = visible
+            }
+        }
+    }
+
+    final class VisibilityTrackingNSView: NSView {
+        var onVisibilityChanged: ((Bool) -> Void)?
+        private var occlusionObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let obs = occlusionObserver {
+                NotificationCenter.default.removeObserver(obs)
+                occlusionObserver = nil
+            }
+            guard let win = window else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onVisibilityChanged?(false)
+                }
+                return
+            }
+            let currentVisible = win.occlusionState.contains(.visible)
+            DispatchQueue.main.async { [weak self] in
+                self?.onVisibilityChanged?(currentVisible)
+            }
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: win,
+                queue: .main
+            ) { [weak self, weak win] _ in
+                let visible = win?.occlusionState.contains(.visible) ?? false
+                self?.onVisibilityChanged?(visible)
+            }
+        }
+
+        deinit {
+            if let obs = occlusionObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+    }
+}
+
 public struct SakugaProgress: View {
     var progress: Double?
     var label: String
+    var paused: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sakugaQuietMode") private var quietMode: Bool = false
+    @State private var isWindowVisible: Bool = true
 
-    public init(progress: Double? = nil, label: String = "Подключение…") {
+    public init(progress: Double? = nil, label: String = "Подключение…", paused: Bool = false) {
         self.progress = progress
         self.label = label
+        self.paused = paused
     }
 
-    private var isCalm: Bool { quietMode || reduceMotion }
+    private var isAnimationPaused: Bool {
+        quietMode || reduceMotion || paused || progress != nil || !isWindowVisible
+    }
 
     public var body: some View {
-        TimelineView(.animation(paused: isCalm)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: isAnimationPaused)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let p = progress ?? (0.5 + 0.38 * sin(t * 2.4))
+            let p = progress ?? (isAnimationPaused ? 0.5 : (0.5 + 0.38 * sin(t * 2.4)))
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -690,6 +754,7 @@ public struct SakugaProgress: View {
                 .frame(height: 16)
             }
         }
+        .background(SakugaWindowVisibilityProbe(isWindowVisible: $isWindowVisible))
     }
 }
 

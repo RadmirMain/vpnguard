@@ -79,6 +79,7 @@ table <lan_networks> const { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.
 table <gid888_lan_allow> persist
 
 # GID 888 (Sandbox Client Jail)
+block return out quick on lo0 proto tcp from any to { 127.0.0.1, ::1 } port { 10808, 10809 } group 888
 pass quick on lo0 proto { tcp, udp } from { 127.0.0.0/8, ::1 } to { 127.0.0.0/8, ::1 } group 888 flags any keep state (if-bound)
 block return out quick inet proto { tcp, udp } from any to <gid888_lan_allow> port { 53, 853 } group 888
 pass out quick inet proto { tcp, udp, icmp } from any to <gid888_lan_allow> group 888 keep state
@@ -100,16 +101,12 @@ pass quick on utun99 all flags any keep state
 # Блокировка утечек обычного DNS на LAN-роутеры (RFC1918)
 block return out quick proto { tcp, udp } from any to <lan_networks> port 53
 
-# Локальные сети и link-local IPv6 (строго NDP/ICMPv6 и Bonjour mDNSv6)
+# Локальные сети и link-local IPv6 (строго LAN<->LAN на !utun99, NDP/ICMPv6 и Bonjour mDNSv6)
 pass quick inet proto udp from any port 67:68 to any port 67:68 no state
 pass quick inet proto udp from any to 224.0.0.0/4 no state
 pass quick inet proto udp from any to 255.255.255.255/32 no state
-pass quick inet proto udp from any to <lan_networks> no state
-pass quick inet proto udp from <lan_networks> to any no state
-pass quick inet proto tcp from any to <lan_networks> no state
-pass quick inet proto tcp from <lan_networks> to any no state
-pass quick inet proto icmp from any to <lan_networks> no state
-pass quick inet proto icmp from <lan_networks> to any no state
+pass out quick on !utun99 inet proto { tcp, udp, icmp } from <lan_networks> to <lan_networks> keep state
+pass in quick on !utun99 inet proto { tcp, udp, icmp } from <lan_networks> to <lan_networks> keep state
 pass quick on !utun99 inet6 proto ipv6-icmp from fe80::/10 to fe80::/10 no state
 pass quick on !utun99 inet6 proto ipv6-icmp from fe80::/10 to ff02::/16 no state
 pass quick on !utun99 inet6 proto udp from fe80::/10 to ff02::fb port 5353 no state
@@ -142,11 +139,12 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 - `sync_system_dns()` синхронизирует только активные `en*`-сервисы (`_get_active_en_interfaces()`), а `restore_system_dns()` проходит по всем сервисам из `dns_backup.json` и списку аппаратных сервисов; `flush_dns_cache()` вызывается только при фактическом изменении DNS.
 
 ### 4.2. Иерархия правил `build_singbox_config()`
+- `log.level`: **`"warn"`** по умолчанию (без логирования каждого посещённого домена/IP); минимальная версия ядра `sing-box >= 1.12` проверяется в `install.sh`.
 1. `sniff` → `hijack-dns` (порт `53` / протокол `dns`).
-2. `reject` QUIC (`UDP 443` при `blockQuic`).
+2. `reject` QUIC (`UDP 443` при `blockQuic`, через `action: "reject"`).
 3. `ip_is_private` → `direct`.
-4. Приложения: `.app`-бандлы через `process_path_regex` (`^/Path/App\.app/.*`), CLI-бинарники через точный `process_path`.
-5. Пользовательские домены (`domain_suffix`, упорядоченные по специфичности).
+4. Приложения: `.app`-бандлы через `process_path_regex` (`^/Path/App\.app/.*`), CLI-бинарники через точный `process_path` (блокировка — через `action: "reject"`).
+5. Пользовательские домены (`domain_suffix`, упорядоченные по специфичности; блокировка — через `action: "reject"`).
 6. Пресеты (`aiServicesProxy`, `ruDirect`).
 7. Блокировка прочего `udp` (`action: "reject"`).
 8. `final`: **`"xray-upstream"`** (контролируется программными `ValueError`-инвариантами).
@@ -159,15 +157,15 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 - `/usr/local/etc/vpnguard/sing-box.json`: **`0600 root:wheel`**.
 - `/usr/local/etc/vpnguard/api_secret`: **`0640 root:admin`** (читается GUI без `sudo`).
 - `/usr/local/etc/vpnguard/active_server.json`: **`0644 root:wheel`** (не-секретные метаданные).
-- `/var/db/vpnguard/desired_state`: **`0644 root:wheel`** (`on` / `off`, синхронизируется с `launchctl enable/disable` для `com.vpnguard.pf` и `com.vpnguard.singbox`, предотвращая ложное включение при загрузке macOS).
+- `/var/db/vpnguard/desired_state`: **`0644 root:wheel`** (`on` / `off`, синхронизируется с `launchctl enable/disable` и остановкой `com.vpnguard.pf`, `com.vpnguard.singbox` и `com.vpnguard.xray`, предотвращая фоновую работу Xray и ложное включение при загрузке macOS).
 
 ### 5.2. Модель `sudoers` (ноль `*`) и блокировка состояния
-`/etc/sudoers.d/vpnguard` разрешает исключительно точные команды:
+`/etc/sudoers.d/vpnguard` проверяется через `visudo -cf` перед атомарным `mv` и разрешает исключительно точные команды:
 - `--stdin` (с ограничением `MAX_STDIN_BYTES = 1 MiB` в `read_stdin_bounded()`): `rules apply --stdin`, `lan apply --stdin`, `server import-vless --stdin`, `server activate --stdin`, `server delete --stdin`, `server update --stdin`.
-- Точные команды без пользовательских аргументов: `on`, `off`, `pause 300`, `pause 900`, `resume-if-expired`, `dns-sync`, `status`, `status --json`, `status --json --fast`, `rules get`, `lan status --json`, `lan discover --json`, `server list`, `server list --json`, `server ping --json`, `server sync-pf`, `test`, `test --json`, `logs --json`, а также read-only `pfctl`.
-- Мутирующие команды (`on`, `off`, `pause`, `resume-if-expired`, `dns-sync`, `rules apply`, `lan apply`, `server import-vless`, `server activate`, `server delete`, `server sync-pf`, `server update`) и фаза возврата в `pause-watcher` сериализуются через re-entrant неблокирующий `acquire_state_lock()` (`fcntl.flock`, `/var/run/vpnguard/state.lock`, таймаут 15с). Read-only `lan discover --json` не берёт lock, ограничивает скан до `/24` на физическом интерфейсе, использует неблокирующую UDP-пробу для ARP, прямой QU mDNS (`0x8000`) на `224.0.0.251:5353`, OUI/`Private MAC` и TCP-проверку (`5555`, `8008`, `8009`, `22`, `80`, `443`).
-- Системная копия CLI запускается с `python3 -sB` (а инсталлятор с `python3 -IB`), что исключает появление `__pycache__/*.pyc` в `/usr/local/share/vpnguard/src/`.
-- Модульная структура CLI (`src/vpnguard.py` + `src/vpnguard_core/`) организована как строгий DAG сверху вниз: `constants` → `system` → `gid890_worker` / `routing` → `network` → `servers` / `sandbox` → `lifecycle` → `diagnostics` (где `cmd_test` разбит на 16 отдельных `_audit_check_*` функций).
+- Точные команды без пользовательских аргументов: `on`, `on --force`, `off`, `pause 300`, `pause 900`, `resume-if-expired`, `dns-sync`, `status`, `status --json`, `status --json --fast`, `rules get`, `lan status --json`, `lan discover --json`, `server list`, `server list --json`, `server ping --json`, `server sync-pf`, `test`, `test --json`, `logs --json`, а также read-only `pfctl`.
+- Мутирующие команды (`on`, `on --force`, `off`, `pause`, `resume-if-expired`, `dns-sync`, `rules apply`, `lan apply`, `server import-vless`, `server activate`, `server delete`, `server sync-pf`, `server update`) и фаза возврата в `pause-watcher` сериализуются через потокобезопасный (`threading.local()`) re-entrant неблокирующий `acquire_state_lock()` (`fcntl.flock`, `O_NOFOLLOW | O_CLOEXEC`, `/var/run/vpnguard/state.lock`, таймаут 15с). Read-only `lan discover --json` не берёт lock, ограничивает скан до `/24` на физическом интерфейсе, использует неблокирующую UDP-пробу для ARP, прямой QU mDNS (`0x8000`) на `224.0.0.251:5353`, OUI/`Private MAC` и TCP-проверку (`5555`, `8008`, `8009`, `22`, `80`, `443`).
+- Системная копия CLI запускается строго через `/usr/bin/python3 -EsB /usr/local/share/vpnguard/src/vpnguard.py` (а инсталлятор с `python3 -IB`), что исключает LPE через относительные пути, игнорирует `PYTHON*` окружение и предотвращает появление `__pycache__/*.pyc` в `/usr/local/share/vpnguard/src/`.
+- Модульная структура CLI (`src/vpnguard.py` + `src/vpnguard_core/`) организована как строгий DAG сверху вниз с явными импортами (без `import *`): `constants` → `system` → `gid890_worker` / `routing` → `network` → `servers` / `sandbox` → `lifecycle` → `diagnostics` (где `cmd_test` разбит на 16 отдельных `_audit_check_*` функций).
 
 ### 5.3. Санитизация и ротация диагностических логов (`vpnguard logs --json`)
 Логи в `/var/log/vpnguard*.log` недоступны непривилегированному GUI напрямую (`640 root:wheel` / `_vpnguard_proxy`).
@@ -185,8 +183,8 @@ pass out quick proto { tcp, udp } from any to { <ip1>, <ip2> } port <port> group
 
 ## 6. Сборка, самообновление и структура `VPNGuardApp`
 
-### 6.1. Релизный пайплайн GitHub Releases и локальное обновление (`update.sh`)
-- **Единый источник версии и сборки бэкенда**: файл `VERSION` (сейчас `3.0.1`) в корне репозитория считывается в `build_app.sh`, `update.sh` и `.github/workflows/release.yml` (CI падает при расхождении с тегом/`inputs.version`), записываясь в `CFBundleShortVersionString` до подписи бандла. Единый скрипт [scripts/backend-common.sh](scripts/backend-common.sh) отвечает за staging `Contents/Resources/backend/` и канонический расчёт `backend.sha256` (с исключением `__pycache__`, `*.pyc`, `vpnguard-xray`, `vpnguard-exec`) во всех 4 точках (`install.sh`, `update.sh`, `build_app.sh`, `release.yml`).
+### 6.1. Релизный пайплайн GitHub Releases, CI и локальное обновление (`update.sh`)
+- **Единый источник версии и сборки (бэкенд + фронтенд)**: файл `VERSION` (сейчас `3.0.1`) в корне репозитория считывается в `scripts/frontend-common.sh`, `build_app.sh`, `update.sh` и `.github/workflows/release.yml` (CI падает при расхождении с тегом/`inputs.version`), записываясь в `CFBundleShortVersionString` до подписи бандла и входя в `frontend.sha256`. Скрипт [scripts/frontend-common.sh](scripts/frontend-common.sh) объединяет расчёт `frontend.sha256`, определение архитектуры (`ARCH="${VPNGUARD_ARCH:-$(uname -m)}"`) и сборку/подпись `VPNGuard.app`, а [scripts/backend-common.sh](scripts/backend-common.sh) отвечает за staging `Contents/Resources/backend/` и канонический расчёт `backend.sha256` (с исключением `__pycache__`, `*.pyc`, `vpnguard-xray`, `vpnguard-exec`). В `.github/workflows/ci.yml` каждый `push`/`pull_request` проверяется через `py_compile`, `bash -n`, `pfctl -n`, `clang -Werror`, `unittest`, `swift test` и `swift build`.
 - **GitHub Releases (`.github/workflows/release.yml` + `GitHubReleaseUpdater.swift`)**:
   - При пуше тега `v*` CI (`macos-15`) устанавливает `sing-box` и `xray` через Homebrew, прогоняет Swift и оффлайн Python-тесты (включая `test_vpnguard_core_dag.py`), собирает `VPNGuard.app`, упаковывает системный бэкенд (`src/`, `bin/` за вычетом 30 МБ `vpnguard-xray` и `bin/vpnguard-exec`, предсобранные `libexec/vpnguard-exec` и `libexec/vpnguard-netwatch`, `install.sh`, `scripts/backend-common.sh`, `backend.sha256`) в `Contents/Resources/backend/`, пакует бандл через `ditto`, считает `.sha256` и подписывает архив приватным ключом **Ed25519** (`RELEASE_SIGNING_PRIVATE_KEY` → `.sig`).
   - Приложение опрашивает `releases/latest` с `ETag` / `If-None-Match` (при `403` — `HEAD` redirect-фолбэк), проверяет Ed25519-подпись по вшитому публичному ключу, `SHA-256` и `codesign`, подготавливает staging на разделе `/Applications` и перезапускается через `nohup` (с логом в `~/Library/Logs/VPNGuard/github-update-relaunch.log`) без `open -n` и с таймаутом ожидания PID `10с`.
@@ -283,6 +281,7 @@ app/VPNGuardApp/
 | Конфиг LAN allowlist | `/usr/local/etc/vpnguard/lan_allow.json` | `root:wheel 644` | Опциональный список RFC1918 хостов для `GID 888` |
 | Таблица PF для `GID 888` | `/usr/local/etc/vpnguard/gid888_lan_allow.txt` | `root:wheel 644` | Runtime IP-список для `pfctl` и `vpnguard-exec` (0 Б при выкл.) |
 | Хеш бэкенда | `/usr/local/etc/vpnguard/backend.sha256` | `root:wheel 644` | Эталон для `update.sh` и `GitHubReleaseUpdater` |
+| Хеш Xray | `/usr/local/etc/vpnguard/xray.sha256` | `root:wheel 644` | Эталон исходного бинарника `xray` для обновления `/usr/local/libexec/vpnguard-xray` |
 | Хеш NetWatch | `/usr/local/etc/vpnguard/netwatch.sha256` | `root:wheel 644` | Эталон `vpnguard-netwatch` (до `codesign`) для `update.sh` |
 | Блокировка мутаций | `/var/run/vpnguard/state.lock` | `root:wheel 644` | Межпроцессный `flock` состояния CLI |
 | Токен reference-count PF | `/var/run/vpnguard/pf.token` | `root:wheel 600` | Токен `pfctl -E` для корректного `-X` |

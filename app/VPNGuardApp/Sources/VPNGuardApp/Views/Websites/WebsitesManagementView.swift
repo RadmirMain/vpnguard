@@ -192,8 +192,9 @@ public struct WebsitesManagementView: View {
                     )
 
                     presetToggle(
-                        title: "Блокировка QUIC",
-                        subtitle: "UDP:443 (запрет HTTP/3 обхода)",
+                        title: "Блокировка QUIC (Direct)",
+                        subtitle: "UDP:443 на прямых маршрутах (туннель всегда TCP)",
+                        helpText: "При включении блокирует HTTP/3 (UDP:443) в том числе для прямых (.ru/LAN) маршрутов. Весь прочий UDP в туннеле всегда заблокирован fail-closed для защиты от утечек.",
                         isOn: $vm.rules.presets.blockQuic
                     )
                 }
@@ -201,7 +202,7 @@ public struct WebsitesManagementView: View {
         }
     }
 
-    private func presetToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+    private func presetToggle(title: String, subtitle: String, helpText: String? = nil, isOn: Binding<Bool>) -> some View {
         HStack(spacing: VGTokens.Spacing.inlineGap) {
             VStack(alignment: .leading, spacing: VGPrimitives.Space.s2) {
                 Text(title)
@@ -222,6 +223,7 @@ public struct WebsitesManagementView: View {
                 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .help(helpText ?? subtitle)
     }
 
     private func addDomainAction() {

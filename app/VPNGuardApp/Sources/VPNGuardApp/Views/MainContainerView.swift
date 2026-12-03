@@ -74,7 +74,11 @@ public struct MainContainerView: View {
                     vm.requestedOpenUpdateSheet = false
                 }
             }
+            .onAppear {
+                vm.setControlCenterVisible(true)
+            }
             .onDisappear {
+                vm.setControlCenterVisible(false)
                 TrafficMonitorService.shared.stopMonitoring()
             }
             .sheet(isPresented: $showingUpdateSheet) {

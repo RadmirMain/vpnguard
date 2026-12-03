@@ -1,39 +1,83 @@
 """VPNGuard 3.0 core module: lifecycle."""
 
-import sys
-import os
-import socket
-import json
-import subprocess
-import time
 import argparse
-import re
-import shutil
-import secrets
-import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
 import http.client
-import threading
-import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional
 
-from .constants import *
-from .system import *
-from .gid890_worker import *
-from .routing import *
-from .network import *
-from .servers import *
+from .constants import (
+    C_BOLD,
+    C_CYAN,
+    C_DIM,
+    C_GREEN,
+    C_RED,
+    C_RESET,
+    C_YELLOW,
+    DEFAULT_RULES,
+    LAN_ALLOW_JSON_PATH,
+    LAN_ALLOW_TXT_PATH,
+    LOG_PF_PATH,
+    LOG_SINGBOX_PATH,
+    LOG_XRAY_PATH,
+    PAUSE_TOKEN_FILE,
+    PAUSE_UNTIL_FILE,
+    PAUSE_WATCHER_PID_FILE,
+    PF_EGRESS_FILE,
+    RULES_FILE_PATH,
+    RUN_DIR,
+    SCRIPT_DIR,
+    SERVERS_FILE_PATH,
+    SINGBOX_BIN,
+    SINGBOX_CONF_PATH,
+    XRAY_CONF_PATH,
+)
+from .gid890_worker import resolve_ipv4_direct_via_gid890
+from .network import (
+    _extract_xray_endpoint,
+    _kill_non_tunnel_pf_states,
+    check_port_listening,
+    detect_conflicting_vpn_tunnels,
+    detect_foreign_dns_resolvers,
+    detect_foreign_system_proxies,
+    discover_lan_devices,
+    flush_dns_cache,
+    get_active_relay_endpoint,
+    get_default_gateway_ip,
+    get_pf_gid888_lan_table_ips,
+    get_pf_status,
+    get_singbox_process_status,
+    get_utun_status,
+    get_xray_process_status,
+    read_lan_allow_config,
+    restore_system_dns,
+    sync_active_server_metadata,
+    sync_pf_gid888_lan_table,
+    sync_system_dns,
+    validate_lan_allow_payload,
+    write_lan_allow_files,
+    write_pf_egress_file,
+)
+from .routing import (
+    build_singbox_config,
+    explain_routing_target,
+)
+from .system import (
+    _launchctl_start_or_restart,
+    _set_launchd_service_enabled,
+    acquire_state_lock,
+    atomic_write_text,
+    notify,
+    read_desired_state,
+    read_stdin_bounded,
+    rotate_log_if_needed,
+    write_desired_state,
+)
 
 def _read_pause_until(pause_file: Optional[str] = None) -> Optional[int]:
     """Read Unix timestamp from pause_until file, or None if missing/invalid."""
@@ -92,8 +136,7 @@ def _clear_pause_state(run_dir: Optional[str] = None, kill_watcher: bool = True)
         alive_pid = _is_pause_watcher_alive(pid_file)
         if alive_pid is not None:
             try:
-                import signal as _signal
-                os.kill(alive_pid, _signal.SIGTERM)
+                os.kill(alive_pid, signal.SIGTERM)
             except Exception:
                 pass
 
@@ -166,7 +209,7 @@ def _enter_captive_portal_mode(quiet: bool = False) -> None:
 
 
 def _disable_protection_core(quiet: bool = False) -> None:
-    """Disarm PF kill-switch, stop sing-box, and restore original system DNS."""
+    """Disarm PF kill-switch, stop sing-box and xray daemons, and restore original system DNS."""
     if not quiet:
         print(f"\n{C_BOLD}{C_YELLOW}=== ⚠️  Disabling VPNGuard Protection (Captive Portal Mode) ==={C_RESET}\n")
         print(f"{C_BOLD}[1/3] Disarming PF Kill-Switch...{C_RESET}")
@@ -177,21 +220,28 @@ def _disable_protection_core(quiet: bool = False) -> None:
             print(f"    {C_GREEN}✓ PF Kill-Switch disarmed (Direct physical egress allowed){C_RESET}")
         else:
             print(f"    {C_RED}[!] Warning: {res_pf.stderr.strip()}{C_RESET}")
-        print(f"\n{C_BOLD}[2/3] Stopping vpnguard-singbox TUN daemon...{C_RESET}")
+        print(f"\n{C_BOLD}[2/3] Stopping vpnguard-singbox & vpnguard-xray daemons...{C_RESET}")
 
-    try:
-        subprocess.run(["launchctl", "bootout", "system/com.vpnguard.singbox"], capture_output=True, timeout=15)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        if not quiet:
-            print(f"    {C_YELLOW}[!] launchctl bootout singbox warning: {e}{C_RESET}", file=sys.stderr)
+    for svc in ("system/com.vpnguard.singbox", "system/com.vpnguard.xray"):
+        try:
+            subprocess.run(["launchctl", "bootout", svc], capture_output=True, timeout=15)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            if not quiet:
+                print(f"    {C_YELLOW}[!] launchctl bootout {svc} warning: {e}{C_RESET}", file=sys.stderr)
     time.sleep(0.5)
-    subprocess.run(["pkill", "-9", "-x", "vpnguard-singbox"], capture_output=True, timeout=5)
+    for proc_name in ("vpnguard-singbox", "vpnguard-xray"):
+        subprocess.run(["pkill", "-9", "-x", proc_name], capture_output=True, timeout=5)
     singbox = get_singbox_process_status()
+    xray = get_xray_process_status()
     if not quiet:
         if not singbox["running"]:
             print(f"    {C_GREEN}✓ vpnguard-singbox stopped successfully (utun99 released){C_RESET}")
         else:
             print(f"    {C_YELLOW}[!] vpnguard-singbox still running (PID {singbox['pid']}){C_RESET}")
+        if not xray["running"]:
+            print(f"    {C_GREEN}✓ vpnguard-xray stopped successfully (127.0.0.1:18088/18089 released){C_RESET}")
+        else:
+            print(f"    {C_YELLOW}[!] vpnguard-xray still running (PID {xray['pid']}){C_RESET}")
         print(f"\n{C_BOLD}[3/3] Restoring original DNS and flushing caches...{C_RESET}")
 
     dns_ok, dns_msg = restore_system_dns()
@@ -289,9 +339,9 @@ def _cmd_on_locked(args: argparse.Namespace) -> int:
             print(f"    {C_RED}[!] Error updating pf.egress.conf: {e}{C_RESET}", file=sys.stderr)
             return 1
 
+    tmp_sb = f"{SINGBOX_CONF_PATH}.tmp_{os.getpid()}"
     try:
         sb_cfg = build_singbox_config(current_rules, relay_ip=relay_ips or None)
-        tmp_sb = f"{SINGBOX_CONF_PATH}.tmp_{os.getpid()}"
         atomic_write_text(tmp_sb, json.dumps(sb_cfg, indent=2, ensure_ascii=False), mode=0o600)
         sb_bin = SINGBOX_BIN if os.path.exists(SINGBOX_BIN) else "sing-box"
         res_sb = subprocess.run([sb_bin, "check", "-c", tmp_sb], capture_output=True, text=True, timeout=10)
@@ -299,14 +349,18 @@ def _cmd_on_locked(args: argparse.Namespace) -> int:
             os.replace(tmp_sb, SINGBOX_CONF_PATH)
             os.chmod(SINGBOX_CONF_PATH, 0o600)
         else:
-            if os.path.exists(tmp_sb):
-                os.remove(tmp_sb)
             err = res_sb.stderr.strip() or res_sb.stdout.strip()
             print(f"    {C_RED}[!] sing-box config check failed: {err}{C_RESET}", file=sys.stderr)
             return 1
     except Exception as e:
         print(f"    {C_RED}[!] Error rebuilding sing-box.json: {e}{C_RESET}", file=sys.stderr)
         return 1
+    finally:
+        if os.path.exists(tmp_sb):
+            try:
+                os.remove(tmp_sb)
+            except OSError:
+                pass
     sync_active_server_metadata()
 
     # Persist desired_state='on' strictly AFTER config validation and BEFORE calling vpnguard-pf-boot.sh on
@@ -386,7 +440,7 @@ def _cmd_on_locked(args: argparse.Namespace) -> int:
 
 
 def cmd_off(args: argparse.Namespace) -> int:
-    """Safely disable kill-switch, persist desired_state=off, stop sing-box, and restore DNS."""
+    """Safely disable kill-switch, persist desired_state=off, stop sing-box + xray, and restore DNS."""
     if os.geteuid() != 0:
         print(f"{C_RED}[!] 'vpnguard off' requires root privileges. Run: sudo vpnguard off{C_RESET}", file=sys.stderr)
         return 1
@@ -397,6 +451,7 @@ def cmd_off(args: argparse.Namespace) -> int:
             write_desired_state("off")
             _set_launchd_service_enabled("system/com.vpnguard.pf", False)
             _set_launchd_service_enabled("system/com.vpnguard.singbox", False)
+            _set_launchd_service_enabled("system/com.vpnguard.xray", False)
             _disable_protection_core(quiet=False)
     except TimeoutError as e:
         print(f"{C_RED}[!] {e}{C_RESET}", file=sys.stderr)
@@ -756,39 +811,42 @@ def _cmd_rules_apply_locked(new_rules: Dict[str, Any]) -> int:
         print(json.dumps({"status": "error", "message": str(e)}), file=sys.stderr)
         return 1
 
-    tmp_sb_path = os.path.join(os.path.dirname(SINGBOX_CONF_PATH) or "/usr/local/etc/vpnguard", f"singbox_tmp_{os.getpid()}.json")
+    tmp_sb_path = f"{SINGBOX_CONF_PATH}.tmp_{os.getpid()}"
     try:
-        atomic_write_text(tmp_sb_path, json.dumps(sb_config, indent=2, ensure_ascii=False), mode=0o600)
-    except Exception as e:
-        print(json.dumps({"status": "error", "message": f"Failed writing temporary sing-box config: {e}"}), file=sys.stderr)
-        return 1
-
-    # Validate with sing-box check
-    check_bin = SINGBOX_BIN if os.path.exists(SINGBOX_BIN) else "sing-box"
-    res_check = subprocess.run([check_bin, "check", "-c", tmp_sb_path], capture_output=True, text=True, timeout=10)
-    if res_check.returncode != 0:
-        if os.path.exists(tmp_sb_path):
-            os.remove(tmp_sb_path)
-        err_msg = f"sing-box validation rejected generated config: {res_check.stderr.strip() or res_check.stdout.strip()}"
-        print(json.dumps({"status": "error", "message": err_msg}), file=sys.stderr)
-        return 1
-
-    prev_rules_bytes: Optional[bytes] = None
-    if os.path.exists(RULES_FILE_PATH):
         try:
-            with open(RULES_FILE_PATH, "rb") as rf:
-                prev_rules_bytes = rf.read()
-        except Exception:
-            pass
-    prev_sb_bytes: Optional[bytes] = None
-    if os.path.exists(SINGBOX_CONF_PATH):
-        try:
-            with open(SINGBOX_CONF_PATH, "rb") as sf:
-                prev_sb_bytes = sf.read()
-        except Exception:
-            pass
+            atomic_write_text(tmp_sb_path, json.dumps(sb_config, indent=2, ensure_ascii=False), mode=0o600)
+        except Exception as e:
+            print(json.dumps({"status": "error", "message": f"Failed writing temporary sing-box config: {e}"}), file=sys.stderr)
+            return 1
 
-    try:
+        # Validate with sing-box check
+        check_bin = SINGBOX_BIN if os.path.exists(SINGBOX_BIN) else "sing-box"
+        try:
+            res_check = subprocess.run([check_bin, "check", "-c", tmp_sb_path], capture_output=True, text=True, timeout=10)
+        except Exception as e:
+            print(json.dumps({"status": "error", "message": f"sing-box check failed: {e}"}), file=sys.stderr)
+            return 1
+
+        if res_check.returncode != 0:
+            err_msg = f"sing-box validation rejected generated config: {res_check.stderr.strip() or res_check.stdout.strip()}"
+            print(json.dumps({"status": "error", "message": err_msg}), file=sys.stderr)
+            return 1
+
+        prev_rules_bytes: Optional[bytes] = None
+        if os.path.exists(RULES_FILE_PATH):
+            try:
+                with open(RULES_FILE_PATH, "rb") as rf:
+                    prev_rules_bytes = rf.read()
+            except Exception:
+                pass
+        prev_sb_bytes: Optional[bytes] = None
+        if os.path.exists(SINGBOX_CONF_PATH):
+            try:
+                with open(SINGBOX_CONF_PATH, "rb") as sf:
+                    prev_sb_bytes = sf.read()
+            except Exception:
+                pass
+
         if prev_rules_bytes is not None:
             atomic_write_text(f"{RULES_FILE_PATH}.bak", prev_rules_bytes.decode("utf-8"), mode=0o644)
         if prev_sb_bytes is not None:
@@ -825,13 +883,14 @@ def _cmd_rules_apply_locked(new_rules: Dict[str, Any]) -> int:
         print(json.dumps({"status": "ok", "message": "Rules applied, DNS cache flushed, and sing-box updated successfully"}))
         return 0
     except Exception as e:
+        print(json.dumps({"status": "error", "message": f"Failed applying configuration: {e}"}), file=sys.stderr)
+        return 1
+    finally:
         if os.path.exists(tmp_sb_path):
             try:
                 os.remove(tmp_sb_path)
-            except Exception:
+            except OSError:
                 pass
-        print(json.dumps({"status": "error", "message": f"Failed applying configuration: {e}"}), file=sys.stderr)
-        return 1
 
 
 def cmd_lan_status(args: argparse.Namespace) -> int:

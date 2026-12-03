@@ -4,14 +4,34 @@
 # ==============================================================================
 set -euo pipefail
 
+resolve_realpath() {
+    local target="$1"
+    if command -v realpath &>/dev/null; then
+        realpath "${target}" 2>/dev/null && return 0
+    fi
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${target}"
+}
+
+SELF_REAL="$(resolve_realpath "${BASH_SOURCE[0]}")"
 REAL_CLAUDE=""
 
-# Search for the real claude binary (skipping this wrapper)
-if [[ -f "${HOME}/.local/bin/claude" ]]; then
-    REAL_CLAUDE="${HOME}/.local/bin/claude"
-else
-    # Find in PATH excluding current script
-    REAL_CLAUDE=$(which -a claude | grep -v "$0" | head -n 1 || true)
+# Search for the real claude binary (skipping this wrapper via canonical realpath comparison)
+if [[ -x "${HOME}/.local/bin/claude" ]]; then
+    CAND_REAL="$(resolve_realpath "${HOME}/.local/bin/claude")"
+    if [[ "${CAND_REAL}" != "${SELF_REAL}" ]]; then
+        REAL_CLAUDE="${HOME}/.local/bin/claude"
+    fi
+fi
+
+if [[ -z "${REAL_CLAUDE}" ]]; then
+    while IFS= read -r cand; do
+        [[ -z "${cand}" || ! -x "${cand}" ]] && continue
+        CAND_REAL="$(resolve_realpath "${cand}")"
+        if [[ "${CAND_REAL}" != "${SELF_REAL}" ]]; then
+            REAL_CLAUDE="${cand}"
+            break
+        fi
+    done < <(type -ap claude 2>/dev/null || true)
 fi
 
 if [[ -z "${REAL_CLAUDE}" ]]; then

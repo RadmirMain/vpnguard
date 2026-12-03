@@ -38,7 +38,8 @@ vpnguard_stage_backend_payload() {
             "${repo_root}/bin" "${dest_dir}/"
     fi
     if [[ -f "${repo_root}/src/vpnguard_exec.c" ]]; then
-        clang -Wall -Wextra -Werror -O2 -arch arm64 -o "${dest_dir}/libexec/vpnguard-exec" "${repo_root}/src/vpnguard_exec.c"
+        local arch="${VPNGUARD_ARCH:-$(uname -m)}"
+        clang -Wall -Wextra -Werror -O2 -arch "${arch}" -o "${dest_dir}/libexec/vpnguard-exec" "${repo_root}/src/vpnguard_exec.c"
     fi
     if [[ -n "${netwatch_bin}" && -f "${netwatch_bin}" ]]; then
         cp "${netwatch_bin}" "${dest_dir}/libexec/vpnguard-netwatch"

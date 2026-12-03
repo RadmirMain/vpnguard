@@ -19,6 +19,7 @@ import vpnguard
 import vpnguard_core.diagnostics as vg_diagnostics
 import vpnguard_core.lifecycle as vg_lifecycle
 import vpnguard_core.network as vg_network
+import vpnguard_core.sandbox as vg_sandbox
 
 
 class TestLanAllowPython(unittest.TestCase):
@@ -180,7 +181,7 @@ class TestVpnGuardExecNoProxyCParser(unittest.TestCase):
 
 int main(int argc, char *argv[]) {
     assert(argc == 2);
-    char out[2048];
+    char out[4200];
     build_no_proxy_value(argv[1], out, sizeof(out), 0);
     printf("%s\n", out);
     return 0;
@@ -231,6 +232,73 @@ int main(int argc, char *argv[]) {
             os.symlink(f_mix, f_sym)
             r3 = subprocess.run([bin_path, f_sym], capture_output=True, text=True, timeout=5)
             self.assertEqual(r3.stdout.strip(), "127.0.0.1,localhost,::1")
+
+            # 4. Large allowlist (> 2048 bytes, <= 4096 bytes) must not truncate with 4200-byte buffer
+            large_ips = [f"192.168.{i // 64}.{(i % 64) + 1}" for i in range(240)]
+            large_payload = "\n".join(large_ips) + "\n"
+            self.assertGreater(len(large_payload), 2500)
+            self.assertLessEqual(len(large_payload), 4096)
+            f_large = os.path.join(tmp, "large.txt")
+            with open(f_large, "w", encoding="utf-8") as f:
+                f.write(large_payload)
+            os.chmod(f_large, 0o644)
+            r4 = subprocess.run([bin_path, f_large], capture_output=True, text=True, timeout=5)
+            self.assertEqual(r4.returncode, 0)
+            self.assertEqual(r4.stdout.strip(), "127.0.0.1,localhost,::1," + ",".join(large_ips))
+
+    def test_sandbox_and_browser_lan_bypass_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = os.path.join(tmp, "gid888_lan_allow.txt")
+            with open(tpath, "w", encoding="utf-8") as f:
+                f.write(
+                    "192.168.1.1\n"
+                    "8.8.8.8\n"
+                    "192.168.1.0/24\n"
+                    "router.local\n"
+                    "10.0.0.42\n"
+                    "192.168.1.1\n"
+                )
+            os.chmod(tpath, 0o644)
+
+            bypass_flag, resolver_flag = vg_sandbox.build_chromium_lan_bypass_flags(
+                txt_path=tpath,
+                require_root_owner=False,
+            )
+            self.assertEqual(bypass_flag, "--proxy-bypass-list=127.0.0.1;localhost;[::1];192.168.1.1;10.0.0.42")
+            self.assertEqual(
+                resolver_flag,
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE 192.168.1.1 , EXCLUDE 10.0.0.42",
+            )
+
+            # Symlink & world-writable must fall back to strict 127.0.0.1-only rules
+            sym_path = os.path.join(tmp, "sym_allow.txt")
+            os.symlink(tpath, sym_path)
+            b_sym, r_sym = vg_sandbox.build_chromium_lan_bypass_flags(txt_path=sym_path, require_root_owner=False)
+            self.assertEqual(b_sym, "--proxy-bypass-list=127.0.0.1;localhost;[::1]")
+            self.assertEqual(r_sym, "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
+
+            os.chmod(tpath, 0o666)
+            b_ww, r_ww = vg_sandbox.build_chromium_lan_bypass_flags(txt_path=tpath, require_root_owner=False)
+            self.assertEqual(b_ww, "--proxy-bypass-list=127.0.0.1;localhost;[::1]")
+            self.assertEqual(r_ww, "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
+
+            # Verify vpnguard-browser bash RFC1918 validator directly
+            browser_sh = os.path.join(PROJECT_ROOT, "src", "browser", "vpnguard-browser")
+            with open(browser_sh, "r", encoding="utf-8") as bf:
+                browser_src = bf.read()
+            self.assertIn("--proxy-bypass-list=${PROXY_BYPASS_LIST}", browser_src)
+            self.assertIn("--host-resolver-rules=${HOST_RESOLVER_RULES}", browser_src)
+            func_start = browser_src.index("is_strict_rfc1918_ipv4()")
+            func_end = browser_src.index("\n}\n", func_start) + 3
+            bash_func = browser_src[func_start:func_end]
+            test_script = (
+                bash_func
+                + '\nfor ip in 10.0.0.1 172.16.0.1 172.31.255.254 192.168.1.1; do is_strict_rfc1918_ipv4 "$ip" || exit 10; done\n'
+                + 'for bad in 8.8.8.8 127.0.0.1 172.15.0.1 172.32.0.1 192.168.01.1 192.168.1.256 "192.168.1.0/24" "evil.com"; do '
+                + 'if is_strict_rfc1918_ipv4 "$bad"; then exit 20; fi; done\n'
+            )
+            res_bash = subprocess.run(["/bin/bash", "-c", test_script], capture_output=True, text=True, timeout=5)
+            self.assertEqual(res_bash.returncode, 0, msg=res_bash.stderr)
 
 
 class TestLanDiscoverPython(unittest.TestCase):

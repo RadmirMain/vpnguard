@@ -14,63 +14,54 @@ if [[ -f "${REPO_ROOT}/VERSION" ]]; then
     VERSION="$(tr -d '[:space:]' < "${REPO_ROOT}/VERSION")"
 fi
 
+BACKUP_APP=""
+STAGED_TARGET=""
+SWAP_COMPLETED=0
+
 cleanup() {
+    if [[ "${SWAP_COMPLETED}" -eq 0 && -n "${BACKUP_APP}" && ! -d "${TARGET_APP}" && -d "${BACKUP_APP}" ]]; then
+        mv "${BACKUP_APP}" "${TARGET_APP}" 2>/dev/null || true
+    fi
+    [[ -n "${STAGED_TARGET}" ]] && rm -rf "${STAGED_TARGET}" 2>/dev/null || true
     rm -rf "${STAGING_ROOT}"
 }
 trap cleanup EXIT
 
-echo "==> Building VPNGuardApp v${VERSION} (Release arm64)..."
+source "${REPO_ROOT}/scripts/frontend-common.sh"
+ARCH="$(vpnguard_resolve_arch)"
+
+echo "==> Building VPNGuardApp v${VERSION} (Release ${ARCH})..."
 cd "${SCRIPT_DIR}"
-swift build -c release --arch arm64
+swift build -c release --arch "${ARCH}"
 
-echo "==> Assembling ${APP_BUNDLE_NAME} in ${STAGING_ROOT}..."
-mkdir -p "${OUTPUT_APP}/Contents/MacOS"
-mkdir -p "${OUTPUT_APP}/Contents/Resources"
-
-cp "${BUILD_DIR}/VPNGuardApp" "${OUTPUT_APP}/Contents/MacOS/VPNGuardApp"
-chmod +x "${OUTPUT_APP}/Contents/MacOS/VPNGuardApp"
-
-cp "${SCRIPT_DIR}/Resources/Info.plist" "${OUTPUT_APP}/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${OUTPUT_APP}/Contents/Info.plist"
-
-if [[ -f "${SCRIPT_DIR}/Resources/AppIcon.icns" ]]; then
-    cp "${SCRIPT_DIR}/Resources/AppIcon.icns" "${OUTPUT_APP}/Contents/Resources/AppIcon.icns"
-fi
-
-echo -n "APPL????" > "${OUTPUT_APP}/Contents/PkgInfo"
-
-# Frontend hash
-(
-    cd "${SCRIPT_DIR}"
-    find Package.swift build_app.sh Resources Sources -type f \
-        ! -name '.DS_Store' \
-        -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}' > "${OUTPUT_APP}/Contents/Resources/frontend.sha256"
-)
-
-# Bundle backend payload + prebuilt vpnguard-exec + canonical backend.sha256 inside Resources/backend
-source "${REPO_ROOT}/scripts/backend-common.sh"
-BACKEND_DEST="${OUTPUT_APP}/Contents/Resources/backend"
-NETWATCH_BIN=""
-if [[ -f "${BUILD_DIR}/vpnguard-netwatch" ]]; then
-    NETWATCH_BIN="${BUILD_DIR}/vpnguard-netwatch"
-fi
-vpnguard_stage_backend_payload "${REPO_ROOT}" "${BACKEND_DEST}" "${NETWATCH_BIN}"
-
-echo "==> Stripping extended attributes & ad-hoc signing ${APP_BUNDLE_NAME}..."
-xattr -cr "${OUTPUT_APP}" 2>/dev/null || true
-codesign --force --deep --sign - "${OUTPUT_APP}"
+echo "==> Assembling & ad-hoc signing ${APP_BUNDLE_NAME} in ${STAGING_ROOT}..."
+vpnguard_assemble_app_bundle "${REPO_ROOT}" "${BUILD_DIR}" "${OUTPUT_APP}" "${VERSION}"
 
 echo "==> Installing atomically to ${TARGET_APP}..."
 BACKUP_APP="/Applications/.${APP_BUNDLE_NAME}.old.$$"
 STAGED_TARGET="/Applications/.${APP_BUNDLE_NAME}.new.$$"
 rm -rf "${STAGED_TARGET}" "${BACKUP_APP}"
-cp -R "${OUTPUT_APP}" "${STAGED_TARGET}"
+if ! cp -R "${OUTPUT_APP}" "${STAGED_TARGET}" || [[ ! -x "${STAGED_TARGET}/Contents/MacOS/VPNGuardApp" ]]; then
+    echo "[!] Failed to stage ${APP_BUNDLE_NAME} into /Applications" >&2
+    exit 1
+fi
 
 if [[ -d "${TARGET_APP}" ]]; then
     mv "${TARGET_APP}" "${BACKUP_APP}"
 fi
-mv "${STAGED_TARGET}" "${TARGET_APP}"
-rm -rf "${BACKUP_APP}"
+if mv "${STAGED_TARGET}" "${TARGET_APP}"; then
+    SWAP_COMPLETED=1
+    STAGED_TARGET=""
+    rm -rf "${BACKUP_APP}"
+    BACKUP_APP=""
+else
+    echo "[!] Atomic swap failed; restoring previous ${TARGET_APP}..." >&2
+    if [[ -d "${BACKUP_APP}" ]]; then
+        mv "${BACKUP_APP}" "${TARGET_APP}" || true
+        BACKUP_APP=""
+    fi
+    exit 1
+fi
 
 echo "==> VPNGuard.app v${VERSION} build and installation completed successfully!"
 echo "    (Auto-start at login is managed via ~/Library/LaunchAgents/com.vpnguard.app.plist inside the app)"

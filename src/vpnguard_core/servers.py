@@ -1,38 +1,65 @@
 """VPNGuard 3.0 core module: servers."""
 
-import sys
-import os
-import socket
-import json
-import subprocess
-import time
 import argparse
-import re
+import copy
+import json
+import os
 import shutil
-import secrets
+import subprocess
+import sys
+import time
 import urllib.parse
 import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+from typing import Any, Dict, List, Optional, Tuple
 
-from .constants import *
-from .system import *
-from .gid890_worker import *
-from .routing import *
-from .network import *
+from .constants import (
+    C_BOLD,
+    C_CYAN,
+    C_GREEN,
+    C_RED,
+    C_RESET,
+    C_YELLOW,
+    DEFAULT_RULES,
+    LOG_SINGBOX_PATH,
+    LOG_XRAY_PATH,
+    PF_EGRESS_FILE,
+    RULES_FILE_PATH,
+    SERVERS_FILE_PATH,
+    SINGBOX_BIN,
+    SINGBOX_CONF_PATH,
+    XRAY_BIN,
+    XRAY_CONF_PATH,
+)
+from .gid890_worker import (
+    ping_servers_via_gid890,
+    resolve_host_ipv4,
+    resolve_ipv4_direct_via_gid890,
+)
+from .network import (
+    _extract_xray_endpoint,
+    apply_pf_egress,
+    check_port_listening,
+    flush_dns_cache,
+    get_active_relay_endpoint,
+    get_pf_status,
+    get_singbox_process_status,
+    get_utun_status,
+    get_xray_process_status,
+    sync_active_server_metadata,
+    write_pf_egress_file,
+)
+from .routing import build_singbox_config
+from .system import (
+    _launchctl_start_or_restart,
+    _write_private_validation_file,
+    acquire_state_lock,
+    atomic_write_text,
+    is_captive_pause_active,
+    read_desired_state,
+    read_stdin_bounded,
+    rotate_log_if_needed,
+    run_privileged,
+)
 
 def validate_xray_config(xray_data: Dict[str, Any]) -> Tuple[bool, str]:
     """Validate Xray JSON configuration using vpnguard-xray run -test."""
@@ -302,6 +329,13 @@ def parse_vless_uri(uri: str) -> Dict[str, Any]:
     }
 
     resolved_ips = resolve_host_ipv4(host)
+    effective_allow_insecure = bool(security == "tls" and allow_insecure)
+    if effective_allow_insecure:
+        print(
+            f"{C_YELLOW}[!] Security Warning: Server '{remark}' enables allowInsecure=1 "
+            f"(TLS certificate verification disabled — vulnerable to MITM).{C_RESET}",
+            file=sys.stderr,
+        )
 
     profile = {
         "id": str(uuid.uuid4()),
@@ -314,10 +348,50 @@ def parse_vless_uri(uri: str) -> Dict[str, Any]:
         "security": security,
         "sni": sni,
         "flow": flow,
+        "allowInsecure": effective_allow_insecure,
         "rawUri": uri,
         "xrayConfig": xray_config
     }
     return profile
+
+
+def _parse_valid_port(raw_port: Any) -> int:
+    """Strictly parse and validate a TCP/UDP port in 1..65535 (rejecting booleans and non-integers)."""
+    if isinstance(raw_port, bool) or raw_port is None:
+        raise ValueError(f"Invalid server port: '{raw_port}' (expected integer 1..65535)")
+    try:
+        port_val = int(raw_port) if isinstance(raw_port, int) else int(str(raw_port).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid server port: '{raw_port}' (expected integer 1..65535)") from exc
+    if not (1 <= port_val <= 65535):
+        raise ValueError(f"Server port out of range (1..65535): {port_val}")
+    return port_val
+
+
+def _coerce_allow_insecure_flag(raw_val: Any) -> bool:
+    if isinstance(raw_val, bool):
+        return raw_val
+    if isinstance(raw_val, int):
+        return raw_val != 0
+    if isinstance(raw_val, str):
+        return raw_val.strip().lower() in ("1", "true", "yes")
+    return False
+
+
+def _is_server_profile_insecure(server: Dict[str, Any]) -> bool:
+    if _coerce_allow_insecure_flag(server.get("allowInsecure", False)):
+        return True
+    xc = server.get("xrayConfig")
+    if isinstance(xc, dict):
+        for out in xc.get("outbounds", []):
+            if not isinstance(out, dict):
+                continue
+            stream = out.get("streamSettings")
+            if isinstance(stream, dict) and str(stream.get("security", "")).lower() == "tls":
+                tls = stream.get("tlsSettings")
+                if isinstance(tls, dict) and _coerce_allow_insecure_flag(tls.get("allowInsecure", False)):
+                    return True
+    return False
 
 
 def parse_xray_server_json(data: Dict[str, Any], default_name: str = "Imported Profile") -> Dict[str, Any]:
@@ -370,14 +444,16 @@ def parse_xray_server_json(data: Dict[str, Any], default_name: str = "Imported P
     flow = ""
 
     if vnext and "address" in vnext[0]:
-        host = vnext[0]["address"].strip()
-        port = int(vnext[0].get("port", 443))
+        host = str(vnext[0]["address"]).strip()
+        port = _parse_valid_port(vnext[0].get("port", 443))
+        vnext[0]["port"] = port
         users = vnext[0].get("users", [])
         if users:
             flow = users[0].get("flow", "")
     elif servers and "address" in servers[0]:
-        host = servers[0]["address"].strip()
-        port = int(servers[0].get("port", 443))
+        host = str(servers[0]["address"]).strip()
+        port = _parse_valid_port(servers[0].get("port", 443))
+        servers[0]["port"] = port
 
     if not host:
         raise ValueError("Proxy outbound has missing or empty address")
@@ -386,10 +462,20 @@ def parse_xray_server_json(data: Dict[str, Any], default_name: str = "Imported P
     transport = stream.get("network", "tcp")
     security = stream.get("security", "none")
     sni = ""
+    allow_insecure = False
     if security == "reality":
         sni = stream.get("realitySettings", {}).get("serverName", "")
     elif security == "tls":
-        sni = stream.get("tlsSettings", {}).get("serverName", "")
+        tls_cfg = stream.get("tlsSettings", {})
+        if isinstance(tls_cfg, dict):
+            sni = tls_cfg.get("serverName", "")
+            allow_insecure = _coerce_allow_insecure_flag(tls_cfg.get("allowInsecure", False))
+    if allow_insecure:
+        print(
+            f"{C_YELLOW}[!] Security Warning: Server '{remarks}' enables allowInsecure=true "
+            f"(TLS certificate verification disabled — vulnerable to MITM).{C_RESET}",
+            file=sys.stderr,
+        )
 
     # Force secure loopback inbounds only
     inbounds = [
@@ -452,6 +538,7 @@ def parse_xray_server_json(data: Dict[str, Any], default_name: str = "Imported P
         "security": security,
         "sni": sni,
         "flow": flow,
+        "allowInsecure": allow_insecure,
         "rawUri": "",
         "xrayConfig": xray_config
     }
@@ -643,15 +730,24 @@ def activate_server(server_id: str, store_path: Optional[str] = None) -> Tuple[b
                 run_privileged(["pfctl", "-a", "vpnguard/egress", "-f", PF_EGRESS_FILE], timeout=10)
             except Exception:
                 pass
+        elif os.path.exists(PF_EGRESS_FILE):
+            try:
+                os.remove(PF_EGRESS_FILE)
+                run_privileged(["pfctl", "-a", "vpnguard/egress", "-F", "all"], timeout=10)
+            except Exception:
+                pass
         store["activeId"] = prev_active_id
         try:
             save_servers_store(store, store_path)
         except Exception:
             pass
         if daemons_restarted:
-            for svc in ("system/com.vpnguard.xray", "system/com.vpnguard.singbox"):
+            for svc, plist in (
+                ("system/com.vpnguard.xray", "/Library/LaunchDaemons/com.vpnguard.xray.plist"),
+                ("system/com.vpnguard.singbox", "/Library/LaunchDaemons/com.vpnguard.singbox.plist"),
+            ):
                 try:
-                    subprocess.run(["launchctl", "kickstart", "-k", svc], capture_output=True, timeout=10)
+                    _launchctl_start_or_restart(svc, plist, timeout=10)
                 except Exception:
                     pass
 
@@ -664,6 +760,7 @@ def activate_server(server_id: str, store_path: Optional[str] = None) -> Tuple[b
         # 1. Update persistent pf.egress.conf & live sub-anchor vpnguard/egress (no PROJECT_ROOT writes)
         eg_ok, eg_err = apply_pf_egress(resolved_ips, port)
         if not eg_ok:
+            _rollback_activation()
             return False, f"Failed updating PF sub-anchor vpnguard/egress: {eg_err}"
 
         # 2. Atomically replace xray.json (strip duplicate error file log owned by launchd) and sing-box.json
@@ -675,12 +772,12 @@ def activate_server(server_id: str, store_path: Optional[str] = None) -> Tuple[b
         store["activeId"] = server_id
         save_servers_store(store, store_path)
 
-        # 4. Rotate large daemon logs cleanly before launchctl kickstart reopens descriptors
+        # 4. Rotate large daemon logs cleanly before launchctl bootstrap/kickstart reopens descriptors
         rotate_log_if_needed(LOG_XRAY_PATH, owner_user="_vpnguard_proxy", group_name="vpnguard-proxy")
         rotate_log_if_needed(LOG_SINGBOX_PATH)
         daemons_restarted = True
-        subprocess.run(["launchctl", "kickstart", "-k", "system/com.vpnguard.xray"], capture_output=True, timeout=10)
-        subprocess.run(["launchctl", "kickstart", "-k", "system/com.vpnguard.singbox"], capture_output=True, timeout=10)
+        _launchctl_start_or_restart("system/com.vpnguard.xray", "/Library/LaunchDaemons/com.vpnguard.xray.plist", timeout=10)
+        _launchctl_start_or_restart("system/com.vpnguard.singbox", "/Library/LaunchDaemons/com.vpnguard.singbox.plist", timeout=10)
 
         # 5. Monitor for up to 6 seconds: verify xray ports AND utun99 come up
         daemons_ok = False
@@ -738,12 +835,14 @@ def cmd_server_list(args: argparse.Namespace) -> int:
         safe_servers.append({
             "id": s.get("id", ""),
             "name": s.get("name", "Unnamed"),
+            "protocol": s.get("protocol", "vless"),
             "host": s.get("host", ""),
             "port": s.get("port", 443),
             "transport": s.get("transport", "tcp"),
             "security": s.get("security", "none"),
             "sni": s.get("sni", ""),
             "flow": s.get("flow", ""),
+            "allowInsecure": _is_server_profile_insecure(s),
             "isActive": (s.get("id") == active_id)
         })
 
@@ -758,12 +857,15 @@ def cmd_server_list(args: argparse.Namespace) -> int:
         active_mark = f"{C_GREEN}[ACTIVE]{C_RESET}" if s["isActive"] else "        "
         print(f"  {active_mark} {C_BOLD}{s['name']}{C_RESET}")
         print(f"           ID:        {s['id']}")
+        print(f"           Protocol:  {str(s['protocol']).upper()}")
         print(f"           Address:   {s['host']}:{s['port']}")
         print(f"           Transport: {s['transport']} ({s['security']})")
         if s["sni"]:
             print(f"           SNI:       {s['sni']}")
         if s["flow"]:
             print(f"           Flow:      {s['flow']}")
+        if s["allowInsecure"]:
+            print(f"           {C_YELLOW}Warning:   TLS allowInsecure=true (certificate check disabled){C_RESET}")
         print()
     return 0
 
@@ -835,22 +937,29 @@ def cmd_server_import_vless(args: argparse.Namespace) -> int:
         return 1
 
     active_id = store.get("activeId", "")
+    is_insecure = _is_server_profile_insecure(profile)
     safe_profile = {
         "id": profile["id"],
         "name": profile["name"],
+        "protocol": profile.get("protocol", "vless"),
         "host": profile["host"],
         "port": profile["port"],
         "transport": profile["transport"],
         "security": profile["security"],
         "sni": profile.get("sni", ""),
         "flow": profile.get("flow", ""),
+        "allowInsecure": is_insecure,
         "isActive": (profile["id"] == active_id)
     }
 
-    print(json.dumps({
+    response_payload: Dict[str, Any] = {
         "status": "ok",
         "server": safe_profile
-    }, indent=2, ensure_ascii=False))
+    }
+    if is_insecure:
+        response_payload["warning"] = "TLS certificate verification is disabled (allowInsecure=true); connection is vulnerable to MITM."
+
+    print(json.dumps(response_payload, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -992,13 +1101,13 @@ def cmd_server_sync_pf(args: argparse.Namespace) -> int:
                     pass
 
                 # Keep utun99 route_exclude_address in sync with rotated relay IP
+                tmp_sb = f"{SINGBOX_CONF_PATH}.tmp_{os.getpid()}"
                 try:
                     current_rules = DEFAULT_RULES
                     if os.path.exists(RULES_FILE_PATH):
                         with open(RULES_FILE_PATH, "r", encoding="utf-8") as rf:
                             current_rules = json.load(rf)
                     updated_sb = build_singbox_config(current_rules, relay_ip=ips)
-                    tmp_sb = f"{SINGBOX_CONF_PATH}.tmp_{os.getpid()}"
                     atomic_write_text(tmp_sb, json.dumps(updated_sb, indent=2, ensure_ascii=False), mode=0o600)
                     sb_bin = SINGBOX_BIN if os.path.exists(SINGBOX_BIN) else "sing-box"
                     if subprocess.run([sb_bin, "check", "-c", tmp_sb], capture_output=True, timeout=10).returncode == 0:
@@ -1006,11 +1115,19 @@ def cmd_server_sync_pf(args: argparse.Namespace) -> int:
                         os.chmod(SINGBOX_CONF_PATH, 0o600)
                         if get_singbox_process_status().get("running"):
                             rotate_log_if_needed(LOG_SINGBOX_PATH)
-                            subprocess.run(["launchctl", "kickstart", "-k", "system/com.vpnguard.singbox"], capture_output=True, timeout=10)
-                    elif os.path.exists(tmp_sb):
-                        os.remove(tmp_sb)
+                            subprocess.run(
+                                ["launchctl", "kickstart", "-k", "system/com.vpnguard.singbox"],
+                                capture_output=True,
+                                timeout=10,
+                            )
                 except Exception:
                     pass
+                finally:
+                    if os.path.exists(tmp_sb):
+                        try:
+                            os.remove(tmp_sb)
+                        except OSError:
+                            pass
 
             print(json.dumps({"status": "ok", "ips": ips, "port": port, "ipsChanged": ips_changed, "message": msg}))
             return 0

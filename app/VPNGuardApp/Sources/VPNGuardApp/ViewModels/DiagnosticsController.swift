@@ -115,6 +115,13 @@ public final class DiagnosticsController: ObservableObject {
             lines.append("```")
             lines.append(snap.logs.pf)
             lines.append("```")
+            if let netwatchLog = snap.logs.netwatch, !netwatchLog.isEmpty {
+                lines.append("")
+                lines.append("## NetWatch Log (tail 150)")
+                lines.append("```")
+                lines.append(netwatchLog)
+                lines.append("```")
+            }
         }
 
         return lines.joined(separator: "\n")

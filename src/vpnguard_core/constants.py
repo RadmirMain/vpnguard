@@ -1,32 +1,7 @@
 """VPNGuard 3.0 core module: constants."""
 
-import sys
 import os
-import socket
-import json
-import subprocess
-import time
-import argparse
-import re
-import shutil
-import secrets
-import urllib.parse
-import uuid
-import copy
-import ipaddress
-import grp
-import pwd
-import struct
-import tempfile
-import fcntl
-import select
-import signal
-import http.client
-import threading
-import contextlib
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, Tuple, List, Callable
+from typing import Any, Dict, List
 
 
 VERSION = "3.0.1"
@@ -60,12 +35,6 @@ SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
-
-
-DEFAULT_CONFIG_PATH = os.path.join(SCRIPT_DIR, "config.json")
-
-
-USER_CONFIG_PATH = os.path.expanduser("~/.vpnguard/config.json")
 
 
 RUN_DIR = "/var/run/vpnguard"
@@ -223,4 +192,4 @@ AI_PROXY_DOMAINS: List[str] = [
 ]
 
 
-__all__ = ['ACTIVE_SERVER_META_PATH', 'AI_PROXY_DOMAINS', 'API_SECRET_PATH', 'C_BLUE', 'C_BOLD', 'C_CYAN', 'C_DIM', 'C_GREEN', 'C_RED', 'C_RESET', 'C_YELLOW', 'DEFAULT_CONFIG_PATH', 'DEFAULT_RULES', 'DESIRED_STATE_PATH', 'DNS_BACKUP_PATH', 'EXEC_HELPER_PATH', 'LAN_ALLOW_JSON_PATH', 'LAN_ALLOW_MAX_HOSTS', 'LAN_ALLOW_TXT_PATH', 'LOCAL_EXEC_HELPER', 'LOG_NETWATCH_PATH', 'LOG_PF_PATH', 'LOG_ROTATE_MAX_BYTES', 'LOG_SINGBOX_PATH', 'LOG_XRAY_PATH', 'MANAGED_DNS_SERVER', 'MAX_STDIN_BYTES', 'PAUSE_TOKEN_FILE', 'PAUSE_UNTIL_FILE', 'PAUSE_WATCHER_PID_FILE', 'PF_ANCHOR_FILE', 'PF_EGRESS_FILE', 'PROJECT_ROOT', 'RULES_FILE_PATH', 'RUN_DIR', 'RU_DIRECT_DOMAINS', 'SCRIPT_DIR', 'SERVERS_FILE_PATH', 'SINGBOX_BIN', 'SINGBOX_CONF_PATH', 'STATE_LOCK_PATH', 'USER_CONFIG_PATH', 'VERSION', 'XRAY_BIN', 'XRAY_CONF_PATH']
+__all__ = ['ACTIVE_SERVER_META_PATH', 'AI_PROXY_DOMAINS', 'API_SECRET_PATH', 'C_BLUE', 'C_BOLD', 'C_CYAN', 'C_DIM', 'C_GREEN', 'C_RED', 'C_RESET', 'C_YELLOW', 'DEFAULT_RULES', 'DESIRED_STATE_PATH', 'DNS_BACKUP_PATH', 'EXEC_HELPER_PATH', 'LAN_ALLOW_JSON_PATH', 'LAN_ALLOW_MAX_HOSTS', 'LAN_ALLOW_TXT_PATH', 'LOCAL_EXEC_HELPER', 'LOG_NETWATCH_PATH', 'LOG_PF_PATH', 'LOG_ROTATE_MAX_BYTES', 'LOG_SINGBOX_PATH', 'LOG_XRAY_PATH', 'MANAGED_DNS_SERVER', 'MAX_STDIN_BYTES', 'PAUSE_TOKEN_FILE', 'PAUSE_UNTIL_FILE', 'PAUSE_WATCHER_PID_FILE', 'PF_ANCHOR_FILE', 'PF_EGRESS_FILE', 'PROJECT_ROOT', 'RULES_FILE_PATH', 'RUN_DIR', 'RU_DIRECT_DOMAINS', 'SCRIPT_DIR', 'SERVERS_FILE_PATH', 'SINGBOX_BIN', 'SINGBOX_CONF_PATH', 'STATE_LOCK_PATH', 'VERSION', 'XRAY_BIN', 'XRAY_CONF_PATH']

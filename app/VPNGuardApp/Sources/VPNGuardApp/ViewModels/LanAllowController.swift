@@ -42,19 +42,20 @@ public final class LanAllowController: ObservableObject {
                     : "Доступ песочницы к локальным устройствам выключен (Zero-LAN)")
     }
 
-    public func addHost(ip: String, label: String) async {
+    @discardableResult
+    public func addHost(ip: String, label: String) async -> Bool {
         let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         guard LanAllowValidator.isValidRFC1918HostIP(trimmedIP) else {
             onToast("Укажите одиночный RFC1918 IPv4 (10.x, 172.16-31.x, 192.168.x)", true)
-            return
+            return false
         }
         guard !status.hosts.contains(where: { $0.ip == trimmedIP }) else {
             onToast("Устройство \(trimmedIP) уже в списке", true)
-            return
+            return false
         }
         guard status.hosts.count < LanAllowValidator.maxHosts else {
             onToast("Достигнут лимит (\(LanAllowValidator.maxHosts) устройств)", true)
-            return
+            return false
         }
         let cleanLabel = String(
             label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,7 +64,7 @@ public final class LanAllowController: ObservableObject {
         )
         var nextHosts = status.hosts
         nextHosts.append(LanHostEntry(ip: trimmedIP, label: cleanLabel))
-        await apply(enabled: status.enabled, hosts: nextHosts, successMessage: "Добавлено устройство \(trimmedIP)")
+        return await apply(enabled: status.enabled, hosts: nextHosts, successMessage: "Добавлено устройство \(trimmedIP)")
     }
 
     public func removeHost(ip: String) async {
@@ -99,8 +100,9 @@ public final class LanAllowController: ObservableObject {
         hasDiscoveredOnce = false
     }
 
-    private func apply(enabled: Bool, hosts: [LanHostEntry], successMessage: String) async {
-        guard !isApplying else { return }
+    @discardableResult
+    private func apply(enabled: Bool, hosts: [LanHostEntry], successMessage: String) async -> Bool {
+        guard !isApplying else { return false }
         mutationGeneration &+= 1
         isApplying = true
         defer { isApplying = false }
@@ -114,8 +116,10 @@ public final class LanAllowController: ObservableObject {
                 defaultGateway: self.status.defaultGateway
             )
             onToast(successMessage, false)
+            return true
         } catch {
             onToast("Ошибка обновления LAN-доступа: \(error.localizedDescription)", true)
+            return false
         }
     }
 }

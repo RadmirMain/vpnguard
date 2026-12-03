@@ -11,9 +11,11 @@ CLI = "/usr/local/bin/vpnguard"
 
 
 def _sudoers_commands():
-    text = open(INSTALL, encoding="utf-8").read()
-    block = text.split("cat << 'EOF' > \"${SUDOERS_FILE}\"", 1)[1].split("\nEOF\n", 1)[0]
-    block = block.replace("\\\n", " ")
+    with open(INSTALL, encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"cat << 'EOF' > \"\$\{SUDOERS_(?:TMP|FILE)\}\"\n(.*?)\nEOF\n", text, re.DOTALL)
+    assert m, "sudoers heredoc not found in install.sh"
+    block = m.group(1).replace("\\\n", " ")
     cmds = set()
     for line in block.splitlines():
         if CLI not in line or "NOPASSWD:" not in line:
@@ -26,7 +28,8 @@ def _sudoers_commands():
 
 
 def _swift_commands():
-    src = open(SERVICE, encoding="utf-8").read()
+    with open(SERVICE, encoding="utf-8") as f:
+        src = f.read()
     lit = re.compile(r'\[((?:"[^"\]]*")(?:\s*,\s*"[^"\]]*")*)\]')
     cmds = set()
     for line in src.splitlines():
@@ -58,6 +61,32 @@ class TestSudoersContract(unittest.TestCase):
     def test_sudoers_has_zero_wildcards(self):
         _, block = _sudoers_commands()
         self.assertNotIn("*", block.replace("# VPNGuard administrative maintenance rules (strict exact-match, zero wildcards)", ""))
+
+    def test_install_singbox_min_version_gate(self):
+        import subprocess
+        with open(INSTALL, encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r'(SB_VER="\$\(printf.*?\n)', text)
+        self.assertIsNotNone(m, "SB_VER extraction not found in install.sh")
+        gate = (
+            'SB_MAJOR="${SB_VER%%.*}"; SB_REST="${SB_VER#*.}"; SB_MINOR="${SB_REST%%.*}"\n'
+            'if (( 10#${SB_MAJOR} < 1 || (10#${SB_MAJOR} == 1 && 10#${SB_MINOR} < 12) )); then echo old; else echo ok; fi'
+        )
+        cases = {"sing-box version 1.14.4": "ok", "sing-box version 1.12.0": "ok",
+                 "sing-box version 1.11.9": "old", "sing-box version 1.10.7": "old",
+                 "sing-box version 2.0.1": "ok"}
+        for raw, expected in cases.items():
+            script = f'SB_VER_RAW={raw!r}\n{m.group(1)}{gate}\n'
+            res = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=5)
+            self.assertEqual(res.stdout.strip(), expected, f"{raw}: {res.stdout} {res.stderr}")
+
+    def test_sudoers_written_atomically_via_mktemp_and_visudo(self):
+        with open(INSTALL, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('SUDOERS_TMP="$(mktemp "/etc/sudoers.d/.vpnguard.tmp.XXXXXX")"', text)
+        self.assertIn('chmod 440 "${SUDOERS_TMP}"', text)
+        self.assertIn('if visudo -cf "${SUDOERS_TMP}"', text)
+        self.assertIn('mv -f "${SUDOERS_TMP}" "${SUDOERS_FILE}"', text)
 
 
 if __name__ == "__main__":

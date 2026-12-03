@@ -89,11 +89,13 @@ public struct DashboardView: View {
                                 daemonCard(
                                     title: "PF Kill-Switch",
                                     subtitle: "XNU Packet Filter Fail-Closed",
-                                    isRunning: vm.status.pfEnabled,
+                                    isRunning: vm.status.pfEnabled && !vm.isPauseActive,
                                     icon: "lock.shield",
-                                    iconTint: vm.status.pfEnabled ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusDanger,
+                                    iconTint: vm.isPauseActive
+                                        ? VGTokens.Colors.statusWarning
+                                        : (vm.status.pfEnabled ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusDanger),
                                     details: [
-                                        ("Статус PF", vm.status.pfEnabled ? "Включён" : "Отключён"),
+                                        ("Статус PF", vm.isPauseActive ? "Пауза (Captive)" : (vm.status.pfEnabled ? "Включён" : "Отключён")),
                                         ("Правил в анкоре", "\(vm.status.pfRulesCount)"),
                                         ("Заблокировано", "\(vm.status.pfBlockedPackets) пак."),
                                         ("Изоляция", "Dual-GID 889 / 890"),
@@ -127,7 +129,24 @@ public struct DashboardView: View {
 
     // MARK: - Hero Status Card
     private var heroStatusCard: some View {
-        let statusTint = vm.isProtectionActive ? VGTokens.Colors.statusProtected : VGTokens.Colors.statusWarning
+        let isPaused = vm.isPauseActive
+        let statusTint = vm.isProtectionActive
+            ? VGTokens.Colors.statusProtected
+            : ((isPaused || vm.isTunnelRecovering) ? VGTokens.Colors.statusWarning : VGTokens.Colors.statusDanger)
+        let heroIcon = vm.isProtectionActive
+            ? "checkmark.shield.fill"
+            : (isPaused ? "pause.circle.fill" : (vm.isTunnelRecovering ? "exclamationmark.shield.fill" : "shield.slash.fill"))
+        let heroTitle = vm.isProtectionActive
+            ? "Защита VPNGuard активна"
+            : (isPaused ? "Пауза для Wi-Fi (Captive Portal)" : (vm.isTunnelRecovering ? "PF Kill-Switch активен" : "Защита VPNGuard отключена"))
+        let heroSubtitle = vm.isProtectionActive
+            ? "Весь трафик и DNS идут через защищённый туннель"
+            : (isPaused
+                ? "Временный режим авторизации Wi-Fi. Песочница GID 888 заблокирована; защита восстановится автоматически."
+                : (vm.isTunnelRecovering
+                    ? "PF Kill-Switch активен — туннель восстанавливается. Прямые утечки заблокированы."
+                    : "Сетевой фильтр деактивирован. Прямой доступ разрешён (режим Captive Portal)."))
+
         return VGCard(
             padding: VGTokens.Spacing.cardPadding,
             accentBorder: statusTint.opacity(0.28)
@@ -139,7 +158,7 @@ public struct DashboardView: View {
                             .fill(statusTint.opacity(VGComponentTokens.Badge.fillOpacity))
                             .frame(width: 48, height: 48)
 
-                        Image(systemName: vm.isProtectionActive ? "checkmark.shield.fill" : (vm.isTunnelRecovering ? "exclamationmark.shield.fill" : "shield.slash.fill"))
+                        Image(systemName: heroIcon)
                             .font(VGTokens.Typography.iconLarge)
                             .foregroundStyle(statusTint)
                     }
@@ -147,30 +166,38 @@ public struct DashboardView: View {
 
                     VStack(alignment: .leading, spacing: VGTokens.Spacing.microGap) {
                         HStack(spacing: VGTokens.Spacing.inlineGap) {
-                            Text(vm.isProtectionActive ? "Защита VPNGuard активна" : (vm.isTunnelRecovering ? "PF Kill-Switch активен" : "Защита VPNGuard отключена"))
+                            Text(heroTitle)
                                 .font(VGTokens.Typography.sectionTitle)
                                 .foregroundStyle(VGTokens.Colors.textPrimary)
 
-                            VGStatusBadge(
-                                vm.isProtectionActive ? "Активен" : (vm.isTunnelRecovering ? "Восстановление" : "Отключён"),
-                                tone: vm.isProtectionActive ? .protected : .warning,
-                                showDot: true
-                            )
-                            .help("Технические детали: Dual-GID изоляция (888 / 889 / 890) и PF Kill-Switch")
+                            if let pauseEnd = vm.pauseEndDate, isPaused {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    let countdown = VGFormatters.formatCountdown(until: pauseEnd, now: context.date) ?? "00:00"
+                                    VGStatusBadge("Пауза \(countdown)", tone: .warning, showDot: true)
+                                }
+                            } else {
+                                VGStatusBadge(
+                                    vm.isProtectionActive ? "Активен" : (isPaused ? "Пауза" : (vm.isTunnelRecovering ? "Восстановление" : "Отключён")),
+                                    tone: vm.isProtectionActive ? .protected : ((isPaused || vm.isTunnelRecovering) ? .warning : .danger),
+                                    showDot: true
+                                )
+                                .help("Технические детали: Dual-GID изоляция (888 / 889 / 890) и PF Kill-Switch")
+                            }
                         }
 
-                        Text(
-                            vm.isProtectionActive
-                                ? "Весь трафик и DNS идут через защищённый туннель"
-                                : (vm.isTunnelRecovering
-                                    ? "PF Kill-Switch активен — туннель восстанавливается. Прямые утечки заблокированы."
-                                    : "Сетевой фильтр деактивирован. Прямой доступ разрешён (режим Captive Portal).")
-                        )
-                        .font(VGTokens.Typography.body)
-                        .foregroundStyle(VGTokens.Colors.textSecondary)
+                        Text(heroSubtitle)
+                            .font(VGTokens.Typography.body)
+                            .foregroundStyle(VGTokens.Colors.textSecondary)
                     }
 
                     Spacer()
+
+                    if isPaused {
+                        SakugaButton("Вернуть защиту", variant: .protected, impact: .high, compact: true) {
+                            Task { await vm.resumeFromPauseNow() }
+                        }
+                        .disabled(vm.isTogglingPause || vm.isTogglingPower)
+                    }
 
                     SakugaToggle(
                         isOn: Binding(

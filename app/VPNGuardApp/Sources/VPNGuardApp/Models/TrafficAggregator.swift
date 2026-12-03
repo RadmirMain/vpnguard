@@ -8,7 +8,7 @@ public enum TrafficFilterRoute: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-public struct GroupedTrafficEntry: Identifiable {
+public struct GroupedTrafficEntry: Identifiable, Sendable {
     public let id: String
     public let processName: String
     public let processPath: String?
@@ -24,7 +24,6 @@ public struct GroupedTrafficEntry: Identifiable {
 }
 
 public enum TrafficAggregator {
-    @MainActor
     public static func aggregate(
         connections: [ClashConnection],
         filter: TrafficFilterRoute,
@@ -84,5 +83,15 @@ public enum TrafficAggregator {
         .sorted { ($0.totalDownload + $0.totalUpload) > ($1.totalDownload + $1.totalUpload) }
 
         return (filtered, grouped)
+    }
+
+    public static func aggregateAsync(
+        connections: [ClashConnection],
+        filter: TrafficFilterRoute,
+        searchQuery: String
+    ) async -> (filtered: [ClashConnection], grouped: [GroupedTrafficEntry]) {
+        await Task.detached(priority: .userInitiated) {
+            aggregate(connections: connections, filter: filter, searchQuery: searchQuery)
+        }.value
     }
 }
