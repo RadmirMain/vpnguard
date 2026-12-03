@@ -522,15 +522,17 @@ public final class SakugaFXEngine: ObservableObject {
     public func triggerHighImpact(rect: CGRect, word: SakugaWord = .don) {
         guard !isCalm else { return }
         let c = safePoint(CGPoint(x: rect.midX, y: rect.midY), margin: isPopover ? 44 : 36)
+        let cx = Double(c.x)
+        let cy = Double(c.y)
         let hw = Double(rect.width) / 2.0
 
-        burst(x: c.x, y: c.y, r: isPopover ? 48 : 92, spikes: 17, life: 0.48)
-        shards(x: c.x, y: c.y, n: 10, speed: isPopover ? 190 : 240, size: 8, life: 0.9, arc: SakugaMath.tau, grav: 300)
+        burst(x: cx, y: cy, r: isPopover ? 48 : 92, spikes: 17, life: 0.48)
+        shards(x: cx, y: cy, n: 10, speed: isPopover ? 190 : 240, size: 8, life: 0.9, arc: SakugaMath.tau, grav: 300)
 
         for (dx, dy) in [(-1.0, -0.5), (1.0, -1.0), (-1.0, 0.9), (1.0, 1.0)] {
             puff(
-                x: clampX(c.x + dx * (hw * scaleFactor + 6), padding: 24),
-                y: c.y + dy * 22 * scaleFactor,
+                x: clampX(cx + dx * (hw * scaleFactor + 6), padding: 24),
+                y: cy + dy * 22 * scaleFactor,
                 n: 5,
                 size: SakugaMath.rnd(10, 14),
                 vx: dx * (isPopover ? 28 : 42),
@@ -539,19 +541,19 @@ public final class SakugaFXEngine: ObservableObject {
             )
         }
 
-        let wordY = isPopover ? clampY(c.y - 26, padding: 26) : (c.y - 68)
-        sfx(word, x: clampX(c.x + 8, padding: 52), y: wordY, size: isPopover ? 105 : 164, rot: -0.12, life: 1.0)
-        ticks(x: clampX(c.x - 76 * scaleFactor), y: clampY(c.y - 52 * scaleFactor), n: 2, r: 4, len: 20, dir: -2.4, life: 0.45)
-        ticks(x: clampX(c.x + 86 * scaleFactor), y: clampY(c.y - 46 * scaleFactor), n: 2, r: 4, len: 20, dir: -0.7, life: 0.45)
+        let wordY = isPopover ? clampY(cy - 26, padding: 26) : (cy - 68)
+        sfx(word, x: clampX(cx + 8, padding: 52), y: wordY, size: isPopover ? 105 : 164, rot: -0.12, life: 1.0)
+        ticks(x: clampX(cx - 76 * scaleFactor), y: clampY(cy - 52 * scaleFactor), n: 2, r: 4, len: 20, dir: -2.4, life: 0.45)
+        ticks(x: clampX(cx + 86 * scaleFactor), y: clampY(cy - 46 * scaleFactor), n: 2, r: 4, len: 20, dir: -0.7, life: 0.45)
 
         later(ms: 200) { [weak self] in
             guard let self else { return }
-            self.wob(x: self.clampX(c.x - hw * self.scaleFactor - 8), y: c.y, dir: -1)
-            self.wob(x: self.clampX(c.x + hw * self.scaleFactor + 8), y: c.y, dir: 1)
-            self.donut(x: self.clampX(c.x + 6, padding: 28), y: self.clampY(c.y - 36 * self.scaleFactor, padding: 24), r: 26, vx: 20, vy: -46, life: 1.15)
+            self.wob(x: self.clampX(cx - hw * self.scaleFactor - 8), y: cy, dir: -1)
+            self.wob(x: self.clampX(cx + hw * self.scaleFactor + 8), y: cy, dir: 1)
+            self.donut(x: self.clampX(cx + 6, padding: 28), y: self.clampY(cy - 36 * self.scaleFactor, padding: 24), r: 26, vx: 20, vy: -46, life: 1.15)
             self.later(ms: 90) { [weak self] in
                 guard let self else { return }
-                self.donut(x: self.clampX(c.x + 44 * self.scaleFactor, padding: 28), y: self.clampY(c.y - 42 * self.scaleFactor, padding: 24), r: 16, vx: 30, vy: -34, life: 1.0)
+                self.donut(x: self.clampX(cx + 44 * self.scaleFactor, padding: 28), y: self.clampY(cy - 42 * self.scaleFactor, padding: 24), r: 16, vx: 30, vy: -34, life: 1.0)
             }
         }
     }
@@ -559,12 +561,14 @@ public final class SakugaFXEngine: ObservableObject {
     public func triggerButtonPress(rect: CGRect) {
         guard !isCalm else { return }
         let c = safePoint(CGPoint(x: rect.midX, y: rect.midY))
+        let cx = Double(c.x)
+        let cy = Double(c.y)
         let hw = Double(rect.width) / 2.0
         let hh = Double(rect.height) / 2.0
-        ticks(x: c.x, y: c.y - hh - 6, n: 3, r: 4, len: 13, dir: -.pi / 2, life: 0.35, fan: 0.5)
-        wob(x: c.x - hw - 6, y: c.y, dir: -1, r: 10, life: 0.3)
-        wob(x: c.x + hw + 6, y: c.y, dir: 1, r: 10, life: 0.3)
-        lines(x: c.x, y: c.y + hh + 8, n: 3, dir: 0, len: 14, spread: 2, life: 0.25)
+        ticks(x: cx, y: cy - hh - 6, n: 3, r: 4, len: 13, dir: -.pi / 2, life: 0.35, fan: 0.5)
+        wob(x: cx - hw - 6, y: cy, dir: -1, r: 10, life: 0.3)
+        wob(x: cx + hw + 6, y: cy, dir: 1, r: 10, life: 0.3)
+        lines(x: cx, y: cy + hh + 8, n: 3, dir: 0, len: 14, spread: 2, life: 0.25)
     }
 
     /// Tier 2: Secondary Button / Medium Impact (Server switch, Tab switch, Secondary CTA).
@@ -587,15 +591,17 @@ public final class SakugaFXEngine: ObservableObject {
     public func triggerTabLand(rect: CGRect, direction: CGFloat) {
         guard !isCalm else { return }
         let c = safePoint(CGPoint(x: rect.midX, y: rect.midY))
+        let cx = Double(c.x)
+        let cy = Double(c.y)
         let dir = Double(direction >= 0 ? 1 : -1)
         let hw = Double(rect.width) / 2.0
         let hh = Double(rect.height) / 2.0
-        ticks(x: c.x, y: c.y - hh - 10, n: 3, r: 4, len: 14, dir: -.pi / 2, life: 0.45, fan: 0.5)
-        puff(x: c.x - dir * (hw + 10), y: c.y - 4, n: 4, size: 8, vx: -dir * 20, vy: -12, life: 0.65)
+        ticks(x: cx, y: cy - hh - 10, n: 3, r: 4, len: 14, dir: -.pi / 2, life: 0.45, fan: 0.5)
+        puff(x: cx - dir * (hw + 10), y: cy - 4, n: 4, size: 8, vx: -dir * 20, vy: -12, life: 0.65)
         later(ms: 85) { [weak self] in
-            self?.puff(x: c.x - dir * (hw + 16), y: c.y + 10, n: 3, size: 5.5, vx: -dir * 14, life: 0.5)
+            self?.puff(x: cx - dir * (hw + 16), y: cy + 10, n: 3, size: 5.5, vx: -dir * 14, life: 0.5)
         }
-        lines(x: c.x - dir * hw, y: c.y, n: 4, dir: dir > 0 ? .pi : 0, len: 30, spread: 10)
+        lines(x: cx - dir * hw, y: cy, n: 4, dir: dir > 0 ? .pi : 0, len: 30, spread: 10)
     }
 
     /// Tier 3 / Checkbox: Full sakuga for prominent checkboxes, light ticks/puff for dense rows.
@@ -624,17 +630,19 @@ public final class SakugaFXEngine: ObservableObject {
     public func triggerToastLand(rect: CGRect, isError: Bool) {
         guard !isCalm else { return }
         let c = CGPoint(x: rect.midX, y: rect.midY)
+        let cx = Double(c.x)
+        let cy = Double(c.y)
         let hw = Double(rect.width) / 2.0
         let hh = Double(rect.height) / 2.0
-        lines(x: c.x - hw - 4, y: c.y, n: 7, dir: .pi, len: 60, spread: 16, life: 0.38)
+        lines(x: cx - hw - 4, y: cy, n: 7, dir: .pi, len: 60, spread: 16, life: 0.38)
         for u in [-0.45, -0.32, -0.18] {
-            puff(x: c.x + Double(rect.width) * u, y: c.y + hh + 3, n: 4, size: SakugaMath.rnd(7, 11), vx: -SakugaMath.rnd(10, 26), vy: -8, life: SakugaMath.rnd(0.65, 0.9))
+            puff(x: cx + Double(rect.width) * u, y: cy + hh + 3, n: 4, size: SakugaMath.rnd(7, 11), vx: -SakugaMath.rnd(10, 26), vy: -8, life: SakugaMath.rnd(0.65, 0.9))
         }
-        puff(x: c.x + hw + 6, y: c.y + 8, n: 3, size: 6.5, vx: 18, life: 0.55)
-        shards(x: c.x - hw, y: c.y + 10, n: 4, size: 4, dir: .pi + 0.5, arc: 1.6)
-        ticks(x: c.x + 24, y: c.y + hh + 10, n: 2, r: 4, len: 14, dir: 0.5)
-        sfx(isError ? .don : .zuza, x: c.x - 24, y: c.y - 44, size: 108, rot: -0.1, style: .dotted)
-        wob(x: c.x + hw + 6, y: c.y, dir: 1)
+        puff(x: cx + hw + 6, y: cy + 8, n: 3, size: 6.5, vx: 18, life: 0.55)
+        shards(x: cx - hw, y: cy + 10, n: 4, size: 4, dir: .pi + 0.5, arc: 1.6)
+        ticks(x: cx + 24, y: cy + hh + 10, n: 2, r: 4, len: 14, dir: 0.5)
+        sfx(isError ? .don : .zuza, x: cx - 24, y: cy - 44, size: 108, rot: -0.1, style: .dotted)
+        wob(x: cx + hw + 6, y: cy, dir: 1)
     }
 
     public func triggerToastHide(rect: CGRect) {
